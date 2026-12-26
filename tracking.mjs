@@ -96,24 +96,38 @@ function trackJoint(state,p,now,dt,body,ratio,wrist){
 
 export function createTrackingFilter(){
   let previous,states={}
-  return function filter(result,ratio,now){
+  return function filter(result,ratio,now,trackArms=true,trackHands=true){
     const raw=result.poseLandmarks?.[0]
     const pose=raw?.slice()
-    const body=torso(raw,ratio)
     const hands={landmarks:[],worldLandmarks:[],sides:[]}
+    if(!trackArms){
+      // Keep the shoulders and hips. Without elbow, wrist or hand targets
+      // the rig eases both arms down and relaxes the fingers.
+      pose?.fill(null,13,23)
+      states={}
+      previous=undefined
+      return {pose,hands}
+    }
+    const body=torso(raw,ratio)
+    if(!trackHands)pose?.fill(null,17,23)
     const dt=Math.max(10,Math.min(120,now-previous||40))
     if(previous===undefined||now-previous>450||!raw&&!result.faceLandmarks?.[0])states={}
     previous=now
     // Anatomical right maps to the rig's negative X before the CSS mirror.
     for(const [name,side,w] of [['right','L',16],['left','R',15]]){
       const state=states[side]??={elbow:{},wrist:{}}
-      const next=candidate(result[name+'HandLandmarks']?.[0],result[name+'HandWorldLandmarks']?.[0],
-        raw?.[w],body,ratio)
-      const hand=trackHand(state,next,now,dt,body,ratio)
-      if(hand){
-        hands.landmarks.push(hand.points)
-        hands.worldLandmarks.push(hand.world)
-        hands.sides.push(side)
+      if(trackHands){
+        const next=candidate(result[name+'HandLandmarks']?.[0],result[name+'HandWorldLandmarks']?.[0],
+          raw?.[w],body,ratio)
+        const hand=trackHand(state,next,now,dt,body,ratio)
+        if(hand){
+          hands.landmarks.push(hand.points)
+          hands.worldLandmarks.push(hand.world)
+          hands.sides.push(side)
+        }
+      }else{
+        // Bypass the dropout hold, but keep the filtered pose wrist and elbow.
+        state.hand=state.pending=null
       }
       if(pose){
         for(const [index,joint] of [[w-2,state.elbow],[w,state.wrist]]){

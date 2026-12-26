@@ -35,6 +35,22 @@ function testHandFilter(){
  assert.equal(count(filter(frame(.5),1,720)),0)
  assert.equal(count(filter(frame(.5),1,760)),0)
  assert.equal(wrist(filter(frame(.5),1,800)),.5)
+ const raw=frame(.5)
+ const off=filter(raw,1,840,false)
+ assert.equal(count(off),0)
+ assert.ok(off.pose.slice(13,23).every(p=>p===null))
+ for(const i of [11,12,23,24])assert.deepEqual(off.pose[i],raw.poseLandmarks[0][i])
+ assert.ok(raw.poseLandmarks[0][16])
+ assert.equal(count(filter(raw,1,880,true)),0)
+ const armFilter=createTrackingFilter()
+ armFilter(frame(.15),1,0)
+ assert.equal(count(armFilter(frame(.15),1,40)),1)
+ const onlyArms=armFilter(frame(.25),1,80,true,false)
+ assert.equal(count(onlyArms),0)
+ assert.ok(onlyArms.pose[16].x>.23&&onlyArms.pose[14].visibility===1)
+ assert.ok(onlyArms.pose.slice(17,23).every(p=>p===null))
+ assert.equal(count(armFilter(frame(.25),1,120)),0)
+ assert.equal(count(armFilter(frame(.25),1,160)),1)
  console.log('Chest flash, wrist mismatch, jitter, wave, dropout and genuine chest gesture OK')
 }
 testHandFilter()
@@ -49,7 +65,7 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=4':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=5':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -213,8 +229,19 @@ try{
      input.width=img.width
      input.height=img.height
      const ctx=input.getContext('2d')
-     navigator.mediaDevices.getUserMedia=async()=>{
+     window.lenses=[]
+     window.cameras=[]
+     navigator.mediaDevices.getUserMedia=async({video,audio})=>{
+       if(audio||window.cameras.some(s=>s.active))throw Error('Previous camera still active or microphone requested')
+       const facing=video.facingMode.exact||video.facingMode
+       window.lenses.push(facing)
+       if(window.missingRear&&facing==='environment')throw new DOMException('No rear camera','NotFoundError')
+       if(window.delayCamera)await new Promise(resolve=>window.finishOpen=resolve)
        const stream=input.captureStream(15)
+       window.cameras.push(stream)
+       const track=stream.getVideoTracks()[0]
+       const settings=track.getSettings.bind(track)
+       track.getSettings=()=>({...settings(),facingMode:facing,deviceId:facing})
        function draw(){
          if(!stream.active)return
          if(window.cropSample){
@@ -268,6 +295,64 @@ try{
    assert.ok(await page.isVisible('#landmarks'))
    assert.ok(!/NaN/.test(await page.innerText('#expressions')))
    await page.screenshot({path:'holistic-points.png'})
+   const checkLens=async (rear,arms=true,hands=arms)=>{
+     await page.waitForFunction(([rear,hands])=>!document.querySelector('#flip').disabled&&
+       document.querySelector('main').classList.contains('rear')===rear&&
+       document.querySelector('#status').textContent===(hands?'脸和双肩 · 双手':'脸和双肩'),[rear,hands])
+     assert.equal(await page.getAttribute('#arms','aria-pressed'),String(arms))
+     assert.equal(await page.getAttribute('#hands','aria-pressed'),String(hands))
+     assert.equal(await page.isDisabled('#hands'),!arms)
+     assert.equal(await page.innerText('#flip'),rear?'切到前置':'切到后置')
+     assert.equal(await page.getAttribute('#points','aria-pressed'),'true')
+     const {mirrors,active,lens}=await page.evaluate(()=>({
+       mirrors:[...document.querySelectorAll('main canvas,video')].map(el=>getComputedStyle(el).transform!=='none'),
+       active:window.cameras.filter(s=>s.active).length,
+       lens:document.querySelector('video').srcObject.getVideoTracks()[0].getSettings().facingMode
+     }))
+     assert.deepEqual(mirrors,Array(4).fill(!rear))
+     assert.equal(active,1)
+     assert.equal(lens,rear?'environment':'user')
+   }
+   await checkLens(false)
+   await page.click('#hands')
+   await checkLens(false,true,false)
+   await page.click('#arms')
+   await checkLens(false,false)
+   await page.click('#flip')
+   await checkLens(true,false)
+   await page.click('#points')
+   await page.evaluate(()=>window.framesSeen=0)
+   await page.waitForFunction(()=>window.framesSeen>10)
+   await page.screenshot({path:'rear-arms-off.png'})
+   await page.click('#points')
+   await page.waitForFunction(()=>document.querySelector('#expressions').textContent.includes('%'))
+   await page.screenshot({path:'rear-points-off.png'})
+   await page.click('#arms')
+   await checkLens(true,true,false)
+   await page.evaluate(()=>window.framesSeen=0)
+   await page.waitForFunction(()=>window.framesSeen>10)
+   await page.screenshot({path:'rear-arms-only.png'})
+   await page.click('#hands')
+   await checkLens(true)
+   await page.screenshot({path:'rear-points.png'})
+   await page.evaluate(()=>{
+     const encode=HTMLCanvasElement.prototype.toBlob
+     HTMLCanvasElement.prototype.toBlob=function(...args){
+       window.photoDirection=this.getContext('2d').getTransform().a
+       return encode.apply(this,args)
+     }
+   })
+   await Promise.all([page.waitForEvent('download'),page.click('#photo')])
+   assert.equal(await page.evaluate(()=>window.photoDirection),1)
+   await page.click('#flip')
+   await checkLens(false)
+   assert.deepEqual(await page.evaluate(()=>window.lenses),['user','environment','user'])
+   await page.evaluate(()=>window.missingRear=true)
+   await page.click('#flip')
+   await page.waitForSelector('#notice:visible')
+   await checkLens(false)
+   await page.evaluate(()=>window.missingRear=false)
+   console.log('Front, rear, independent arm and hand toggles, overlay, photo orientation and lens recovery OK')
    await page.setViewportSize({width:390,height:700})
    await page.evaluate(()=>{window.cropSample=true;window.framesSeen=0})
    await page.waitForFunction(()=>window.framesSeen>=7)
@@ -307,18 +392,30 @@ try{
    const download=page.waitForEvent('download')
    await page.click('#photo')
    assert.match((await download).suggestedFilename(),/^Canine-\d+\.png$/)
+   assert.equal(await page.evaluate(()=>window.photoDirection),-1)
    await page.click('#points')
    assert.ok(await page.isHidden('#landmarks'))
    await page.screenshot({path:'holistic-crop.png'})
    await page.click('#mode')
    await page.waitForFunction(()=>document.querySelector('#background').getContext('2d').getImageData(0,0,1,1).data[3]===0)
+   await page.click('#flip')
+   await page.waitForFunction(()=>!document.querySelector('#flip').disabled&&document.querySelector('main').classList.contains('rear'))
+   assert.equal(await page.innerText('#mode'),'切换到实景')
    await page.click('#stop')
    assert.ok(await page.isHidden('#points'))
+   assert.ok(await page.isHidden('#flip'))
    assert.ok(await page.evaluate(()=>document.querySelector('video').srcObject===null))
    await page.click('#start')
    await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('#status').textContent.includes('双手'))
    assert.equal(await page.getAttribute('#points','aria-pressed'),'false')
+   assert.equal(await page.innerText('#flip'),'切到后置')
+   await page.evaluate(()=>window.delayCamera=true)
+   await page.click('#flip')
+   await page.waitForFunction(()=>!!window.finishOpen)
    await page.click('#stop')
+   await page.evaluate(()=>window.finishOpen())
+   await page.waitForFunction(()=>window.cameras.every(s=>!s.active))
+   assert.ok(await page.isHidden('#flip'))
    console.log('Holistic camera, overlay, photo, studio, stop and restart OK')
  }else if(process.argv.includes('live')){
    await page.click('#start',{timeout:10000})

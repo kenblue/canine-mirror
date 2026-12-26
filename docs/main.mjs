@@ -1,10 +1,12 @@
 import {createRig} from './rig.mjs?v=4'
-import {createTrackingFilter} from './tracking.mjs?v=4'
+import {createTrackingFilter} from './tracking.mjs?v=5'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
 const video=document.querySelector('video'),controls=document.querySelector('footer')
+const stage=document.querySelector('main'),flip=get('flip'),notice=get('notice')
+const arms=get('arms'),handSwitch=get('hands')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
@@ -13,6 +15,8 @@ const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
 let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
 let maskData,filter,fillScene
 let videoCallback=false
+let facing='user',noticeTimer
+let trackArms=true,trackHands=true
 
 function resize(){
   rig?.resize()
@@ -48,22 +52,45 @@ function showPoints(on){
   expressions.textContent=''
 }
 points.onclick=()=>showPoints(overlay.hidden)
-function stop(){
-  session++
+arms.onclick=()=>{
+  trackArms=!trackArms
+  arms.setAttribute('aria-pressed',String(trackArms))
+  handSwitch.disabled=!trackArms
+  handSwitch.setAttribute('aria-pressed',String(trackArms&&trackHands))
+}
+handSwitch.onclick=()=>{
+  trackHands=!trackHands
+  handSwitch.setAttribute('aria-pressed',String(trackHands))
+}
+function releaseCamera(){
   live=false
-  if(videoCallback)video.cancelVideoFrameCallback(request)
-  else cancelAnimationFrame(request)
-  stream?.getTracks().forEach(t=>t.stop())
+  if(request!=null){
+    if(videoCallback)video.cancelVideoFrameCallback(request)
+    else cancelAnimationFrame(request)
+    request=null
+  }
+  stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
   video.srcObject=null
   stream=null
   filter=fillScene=null
-  controls.hidden=points.hidden=true
+  clearTimeout(noticeTimer)
+  notice.hidden=true
+  get('photo').disabled=flip.disabled=true
+  ctx.clearRect(0,0,background.width,background.height)
+  pen.clearRect(0,0,overlay.width,overlay.height)
+  expressions.textContent=''
+  rig?.clear()
+}
+function stop(){
+  session++
+  releaseCamera()
+  stage.classList.remove('rear')
+  controls.hidden=points.hidden=arms.hidden=handSwitch.hidden=flip.hidden=true
   showPoints(false)
   intro.hidden=false
   start.disabled=false
   start.textContent='开启前置摄像头'
   status.textContent='预览'
-  ctx.clearRect(0,0,background.width,background.height)
   rig?.preview()
 }
 function fail(error){
@@ -72,38 +99,81 @@ function fail(error){
   status.textContent='开启失败'
   intro.querySelector('p').textContent=!navigator.mediaDevices?'请使用受信任的 HTTPS 地址打开页面':error.name==='NotAllowedError'?'请在浏览器设置中允许相机访问，再试一次':'请检查相机和浏览器支持，刷新后重试'
 }
+async function openCamera(target,current,strict=false,oldId){
+  const camera=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+    facingMode:strict?{exact:target}:target,width:{ideal:960},height:{ideal:1280}
+  }})
+  const track=camera.getVideoTracks()[0]
+  const {facingMode,deviceId}=track.getSettings()
+  if(current!==session){
+    camera.getTracks().forEach(t=>t.stop())
+    return false
+  }
+  if(strict&&(facingMode?facingMode!==target:oldId&&deviceId===oldId)){
+    camera.getTracks().forEach(t=>t.stop())
+    throw new Error('浏览器没有切换到指定镜头')
+  }
+  stream=camera
+  track.onended=()=>{if(current===session&&stream===camera)stop()}
+  video.srcObject=camera
+  await video.play()
+  if(current!==session)return false
+  facing=facingMode||target
+  stage.classList.toggle('rear',facing==='environment')
+  flip.querySelector('span').textContent=facing==='environment'?'切到前置':'切到后置'
+  return true
+}
+function resumeCamera(){
+  filter=createTrackingFilter()
+  videoCallback=typeof video.requestVideoFrameCallback==='function'
+  controls.hidden=points.hidden=arms.hidden=handSwitch.hidden=flip.hidden=flip.disabled=false
+  get('photo').disabled=true
+  intro.hidden=true
+  lastTime=-1
+  live=true
+  tick()
+}
 start.onclick=async()=>{
   const current=++session
   start.disabled=true
   start.textContent='准备中…'
   try{
-    const camera=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:960},height:{ideal:1280}}})
-    if(current!==session){
-      camera.getTracks().forEach(t=>t.stop())
-      return
-    }
-    stream=camera
-    stream.getVideoTracks()[0].onended=stop
-    video.srcObject=stream
-    await video.play()
-    if(current!==session)return
+    if(!await openCamera('user',current))return
     status.textContent='加载跟踪模型'
     loading??=loadTracker().catch(error=>{loading=null;throw error})
     tracker=await loading
     if(current!==session)return
-    filter=createTrackingFilter()
-    videoCallback=typeof video.requestVideoFrameCallback==='function'
-    controls.hidden=points.hidden=false
-    get('photo').disabled=true
-    intro.hidden=true
-    lastTime=-1
-    live=true
-    tick()
+    resumeCamera()
   }catch(error){if(current===session)fail(error)}
+}
+flip.onclick=async()=>{
+  if(!live)return
+  const current=++session,previous=facing
+  const target=previous==='environment'?'user':'environment'
+  const oldId=stream.getVideoTracks()[0].getSettings().deviceId
+  // Some phones only grant a new lens after the previous track has stopped.
+  releaseCamera()
+  status.textContent='切换镜头中…'
+  try{
+    if(!await openCamera(target,current,true,oldId))return
+  }catch(error){
+    if(current!==session)return
+    releaseCamera()
+    try{
+      if(!await openCamera(previous,current))return
+    }catch(recoveryError){
+      if(current===session)fail(recoveryError)
+      return
+    }
+    notice.textContent=(target==='environment'?'后置':'前置')+'摄像头不可用，已恢复原镜头'
+    notice.hidden=false
+    noticeTimer=setTimeout(()=>{notice.hidden=true},3500)
+  }
+  if(current===session)resumeCamera()
 }
 get('stop').onclick=stop
 window.addEventListener('pagehide',stop)
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stop()})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&rig&&start.disabled)stop()})
 get('mode').onclick=()=>{
   studio=!studio
   fillScene=null
@@ -129,10 +199,12 @@ function updateMask(person){
   alpha.putImageData(maskData,0,0)
 }
 
-function eraseHands(hands,[x,y,w,h]){
-  // The pose mask can omit fine details like fingertips.
+function eraseHands(result,[x,y,w,h]){
+  // The pose mask can omit fingertips. Mask the current raw frame even
+  // when the avatar's arms are switched off or waiting for confirmation.
   ctx.lineCap=ctx.lineJoin='round'
-  for(const points of hands.landmarks){
+  for(const points of [result.leftHandLandmarks?.[0],result.rightHandLandmarks?.[0]]){
+    if(points?.length!==21||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))continue
     const distance=(a,b)=>Math.hypot((points[a].x-points[b].x)*w,(points[a].y-points[b].y)*h)
     const span=Math.max(distance(5,17),distance(0,9))
     const path=indices=>{
@@ -151,14 +223,15 @@ function eraseHands(hands,[x,y,w,h]){
   }
 }
 
-function drawBackground(box,hands,person){
+function drawBackground(box,result){
+  const person=result.poseSegmentationMasks?.[0]
   if(studio||!person)return
   updateMask(person)
   ctx.clearRect(0,0,background.width,background.height)
   ctx.drawImage(frame,...box)
   ctx.globalCompositeOperation='destination-out'
   ctx.drawImage(mask,...box)
-  eraseHands(hands,box)
+  eraseHands(result,box)
   ctx.globalCompositeOperation='source-over'
   fillScene??=createSceneFill(background.width,background.height)
   fillScene(ctx)
@@ -216,13 +289,14 @@ function drawPoints([x,y,w,h],result,pose,hands){
 }
 function renderFrame(result,ratio,crop,box,now){
   const face=result.faceLandmarks[0]
-  const {pose,hands}=filter(result,ratio,now)
+  const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
   if(!overlay.hidden)drawPoints(box,result,pose,hands)
   const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0])
   get('photo').disabled=!rendered
-  drawBackground(box,hands,result.poseSegmentationMasks?.[0])
+  drawBackground(box,result)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
-  const label=(face?.length?(body?'脸和双肩':'请露出双肩'):'请对准面部')+' · '+['未见手','单手','双手'][hands.landmarks.length]
+  const label=(face?.length?(body?'脸和双肩':'请露出双肩'):'请对准面部')+
+    (trackArms&&trackHands?' · '+['未见手','单手','双手'][hands.landmarks.length]:'')
   if(status.textContent!==label)status.textContent=label
 }
 function tick(){
@@ -256,8 +330,10 @@ get('photo').onclick=()=>{
   const pen=image.getContext('2d')
   pen.fillStyle='#52477d'
   pen.fillRect(0,0,image.width,image.height)
-  pen.translate(image.width,0)
-  pen.scale(-1,1)
+  if(facing!=='environment'){
+    pen.translate(image.width,0)
+    pen.scale(-1,1)
+  }
   pen.drawImage(background,0,0,image.width,image.height)
   pen.drawImage(avatar,0,0)
   image.toBlob(blob=>{
