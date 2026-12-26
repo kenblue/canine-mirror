@@ -1,4 +1,6 @@
-import {createRig} from './rig.mjs?v=3'
+import {createRig} from './rig.mjs?v=4'
+import {createTrackingFilter} from './tracking.mjs?v=4'
+import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
@@ -9,7 +11,7 @@ const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d')
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
 let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
-let maskData
+let maskData,filter,fillScene
 let videoCallback=false
 
 function resize(){
@@ -17,6 +19,7 @@ function resize(){
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
   overlay.width=background.width=Math.round(avatar.width*factor)
   overlay.height=background.height=Math.round(avatar.height*factor)
+  fillScene=null
   if(!live)rig?.preview()
 }
 window.addEventListener('resize',resize)
@@ -35,7 +38,7 @@ async function loadTracker(){
   return HolisticLandmarker.createFromOptions(files,{
     baseOptions:{modelAssetPath:'holistic_landmarker.task',delegate:'CPU'},
     runningMode:'VIDEO',outputFaceBlendshapes:true,outputPoseSegmentationMasks:true,
-    minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.4
+    minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.62
   })
 }
 function showPoints(on){
@@ -53,6 +56,7 @@ function stop(){
   stream?.getTracks().forEach(t=>t.stop())
   video.srcObject=null
   stream=null
+  filter=fillScene=null
   controls.hidden=points.hidden=true
   showPoints(false)
   intro.hidden=false
@@ -87,6 +91,7 @@ start.onclick=async()=>{
     loading??=loadTracker().catch(error=>{loading=null;throw error})
     tracker=await loading
     if(current!==session)return
+    filter=createTrackingFilter()
     videoCallback=typeof video.requestVideoFrameCallback==='function'
     controls.hidden=points.hidden=false
     get('photo').disabled=true
@@ -101,6 +106,8 @@ window.addEventListener('pagehide',stop)
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stop()})
 get('mode').onclick=()=>{
   studio=!studio
+  fillScene=null
+  ctx.clearRect(0,0,background.width,background.height)
   get('mode').textContent=studio?'切换到实景':'切换到影棚'
 }
 function updateMask(person){
@@ -110,8 +117,15 @@ function updateMask(person){
     mask.height=person.height
     maskData=alpha.createImageData(mask.width,mask.height)
   }
-  const data=maskData.data
-  for(let i=0;i<pixels.length;i++)data[i*4+3]=255*Math.min(1,Math.max(0,(pixels[i]-.12)*2))
+  const data=maskData.data,w=mask.width,step=3*w
+  // Extend the silhouette a few input pixels so clothing edges cannot
+  // leave a dark outline or become part of the reconstructed background.
+  for(let i=0;i<pixels.length;i++){
+    const x=i%w
+    const edge=Math.max(x>=3?pixels[i-3]:0,x+3<w?pixels[i+3]:0,
+      i>=step?pixels[i-step]:0,i+step<pixels.length?pixels[i+step]:0)
+    data[i*4+3]=255*Math.max((pixels[i]-.1)*2.2,(edge-.16)*1.6)
+  }
   alpha.putImageData(maskData,0,0)
 }
 
@@ -138,14 +152,16 @@ function eraseHands(hands,[x,y,w,h]){
 }
 
 function drawBackground(box,hands,person){
-  ctx.clearRect(0,0,background.width,background.height)
   if(studio||!person)return
   updateMask(person)
+  ctx.clearRect(0,0,background.width,background.height)
   ctx.drawImage(frame,...box)
   ctx.globalCompositeOperation='destination-out'
   ctx.drawImage(mask,...box)
   eraseHands(hands,box)
   ctx.globalCompositeOperation='source-over'
+  fillScene??=createSceneFill(background.width,background.height)
+  fillScene(ctx)
 }
 const faceLines=[...HolisticLandmarker.FACE_LANDMARKS_CONTOURS,
   ...HolisticLandmarker.FACE_LANDMARKS_LEFT_IRIS,...HolisticLandmarker.FACE_LANDMARKS_RIGHT_IRIS]
@@ -199,25 +215,12 @@ function drawPoints([x,y,w,h],result,pose,hands){
     '眨眼 '+percent('eyeBlinkLeft','eyeBlinkRight')+'    张嘴 '+percent('jawOpen')+'    微笑 '+percent('mouthSmileLeft','mouthSmileRight'):'请正对镜头，让脸和双肩入镜'
 }
 function renderFrame(result,ratio,crop,box,now){
-  const pose=result.poseLandmarks[0],face=result.faceLandmarks[0]
-  const hands={landmarks:[],worldLandmarks:[],sides:[]}
-  // Anatomical right is negative X in the camera, named L on this rig.
-  // CSS mirrors the entire composite once for the selfie view.
-  for(const [name,side] of [['right','L'],['left','R']]){
-    const hand=result[name+'HandLandmarks']?.[0]
-    if(hand?.length!==21)continue
-    hands.landmarks.push(hand)
-    hands.worldLandmarks.push(result[name+'HandWorldLandmarks']?.[0])
-    hands.sides.push(side)
-  }
+  const face=result.faceLandmarks[0]
+  const {pose,hands}=filter(result,ratio,now)
   if(!overlay.hidden)drawPoints(box,result,pose,hands)
   const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0])
   get('photo').disabled=!rendered
-  if(rendered){
-    drawBackground(box,hands,result.poseSegmentationMasks?.[0])
-  }else{
-    ctx.clearRect(0,0,background.width,background.height)
-  }
+  drawBackground(box,hands,result.poseSegmentationMasks?.[0])
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
   const label=(face?.length?(body?'脸和双肩':'请露出双肩'):'请对准面部')+' · '+['未见手','单手','双手'][hands.landmarks.length]
   if(status.textContent!==label)status.textContent=label
@@ -234,6 +237,8 @@ function tick(){
     if(frame.width!==width||frame.height!==height){
       frame.width=width
       frame.height=height
+      filter=createTrackingFilter()
+      fillScene=null
       rig.clear()
     }
     input.drawImage(video,0,0,frame.width,frame.height)

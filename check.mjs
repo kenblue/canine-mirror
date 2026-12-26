@@ -1,6 +1,43 @@
 import {chromium} from 'playwright-core'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import {createTrackingFilter} from './tracking.mjs'
+
+function testHandFilter(){
+ const pt=(x,y)=>({x,y,z:0,visibility:1})
+ const frame=(x,wrist=x)=>{
+   const pose=Array.from({length:33},()=>pt(.5,.8))
+   pose[11]=pt(.7,.35)
+   pose[12]=pt(.3,.35)
+   pose[16]=pt(wrist,.56)
+   const hand=[pt(x,.56)]
+   for(let i=0;i<5;i++)for(let j=0;j<4;j++)hand.push(pt(x+(i-2)*.02,.47-j*.02))
+   return {poseLandmarks:[pose],rightHandLandmarks:x===null?[]:[hand]}
+ }
+ const filter=createTrackingFilter()
+ const count=r=>r.hands.sides.length
+ const wrist=r=>r.hands.landmarks[0][0].x
+ const flash=filter(frame(.5),1,0)
+ assert.equal(count(flash),0)
+ assert.equal(flash.pose[16].visibility,0)
+ assert.equal(count(filter(frame(null,.15),1,40)),0)
+ for(let i=2;i<=7;i++)assert.equal(count(filter(frame(.5,.15),1,i*40)),0)
+ assert.equal(count(filter(frame(.15),1,320)),0)
+ assert.equal(wrist(filter(frame(.15),1,360)),.15)
+ const jump=filter(frame(.5),1,400)
+ assert.equal(wrist(jump),.15)
+ assert.equal(jump.pose[16].x,.15)
+ const small=wrist(filter(frame(.153),1,440))
+ assert.ok(small>.15&&small<.152)
+ assert.ok(wrist(filter(frame(.26),1,480))>.24)
+ assert.equal(count(filter(frame(null,.26),1,540)),1)
+ assert.equal(count(filter(frame(null,.26),1,680)),0)
+ assert.equal(count(filter(frame(.5),1,720)),0)
+ assert.equal(count(filter(frame(.5),1,760)),0)
+ assert.equal(wrist(filter(frame(.5),1,800)),.5)
+ console.log('Chest flash, wrist mismatch, jitter, wave, dropout and genuine chest gesture OK')
+}
+testHandFilter()
 process.env.MIRROR_PORT='8444'
 const fixture=process.argv.find(arg=>arg.startsWith('--fixture='))?.slice(10)
 const published=process.argv.includes('--pages')
@@ -12,8 +49,34 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=3':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=4':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
+ await page.evaluate(async()=>{
+   const {createSceneFill}=await import('./background.mjs?v=4')
+   const canvas=document.createElement('canvas')
+   canvas.width=128
+   canvas.height=192
+   const ctx=canvas.getContext('2d',{willReadFrequently:true})
+   const fill=createSceneFill(canvas.width,canvas.height)
+   const paint=(color,visible)=>{
+     ctx.fillStyle=color
+     ctx.fillRect(0,0,128,192)
+     if(visible){
+       ctx.fillStyle='#ffbb00'
+       ctx.fillRect(52,82,24,28)
+     }else ctx.clearRect(36,60,56,72)
+     fill(ctx)
+     return [...ctx.getImageData(64,96,1,1).data]
+   }
+   const check=(actual,expected)=>{
+     if(actual.some((v,i)=>Math.abs(v-expected[i])>2))throw Error('Wrong fill '+actual+' expected '+expected)
+   }
+   check(paint('#1c739a',false),[28,115,154,255])
+   for(let i=0;i<4;i++)paint('#1c739a',true)
+   check(paint('#1c739a',false),[255,187,0,255])
+   check(paint('#e1cba2',false),[225,203,162,255])
+   console.log('Scene interpolation, visible detail recovery and scene change OK')
+ })
  await page.screenshot({path:new URL('preview.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.evaluate(async()=>{
    const {createRig}=await import('./rig.mjs')
@@ -193,6 +256,11 @@ try{
    assert.equal(observed.expressions,52)
    assert.ok(Number.isFinite(observed.jaw)&&observed.mask>0)
    assert.match(await page.innerText('#status'),/双手/)
+   await page.evaluate(()=>{
+     const bg=document.querySelector('#background')
+     const pixels=bg.getContext('2d').getImageData(0,0,bg.width,bg.height).data
+     for(let i=3;i<pixels.length;i+=4)if(pixels[i]<254)throw Error('Background has holes')
+   })
    await page.screenshot({path:'holistic.png'})
    await page.click('#points')
    await page.waitForFunction(()=>document.querySelector('#expressions').textContent.includes('%'))
@@ -204,6 +272,7 @@ try{
    await page.evaluate(()=>{window.cropSample=true;window.framesSeen=0})
    await page.waitForFunction(()=>window.framesSeen>=7)
    console.log('Close-up',await page.evaluate(()=>window.detected))
+   assert.match(await page.innerText('#status'),/双手/)
    const projection=await page.evaluate(async()=>{
      const {createRig}=await import('./rig.mjs')
      const {bones,update}=await createRig(document.createElement('canvas'))

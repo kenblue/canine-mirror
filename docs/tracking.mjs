@@ -1,0 +1,127 @@
+const valid=p=>Number.isFinite(p?.x)&&Number.isFinite(p.y)
+const visible=p=>valid(p)&&(p.visibility??1)>.48
+const mix=(a,b,t)=>a+(b-a)*t
+const distance=(a,b,ratio)=>Math.hypot((a.x-b.x)*ratio,a.y-b.y)
+const blend=(a,b,t)=>({...b,x:mix(a.x,b.x,t),y:mix(a.y,b.y,t),z:mix(a.z??0,b.z??0,t)})
+
+// Slow movements get a longer time constant. During a wave, favor the new
+// measurement even when the browser is running at a low frame rate.
+function gain(dt,displacement,scale){
+  const speed=displacement/Math.max(scale,.001)*1000/dt
+  return 1-Math.exp(-dt/(14+94/(1+speed*speed*2)))
+}
+
+function torso(pose,ratio){
+  const l=pose?.[11],r=pose?.[12]
+  if(!visible(l)||!visible(r))return {width:.32,inside:()=>false}
+  const width=Math.max(.08,distance(l,r,ratio))
+  const ux=(l.x-r.x)*ratio/width,uy=(l.y-r.y)/width
+  return {width,inside(p){
+    const x=(p.x-(l.x+r.x)/2)*ratio/width,y=(p.y-(l.y+r.y)/2)/width
+    const down=y*ux-x*uy
+    return Math.abs(x*ux+y*uy)<.54&&down>-.08&&down<1.05
+  }}
+}
+
+function candidate(points,world,wrist,body,ratio){
+  if(points?.length!==21||!points.every(valid))return null
+  const d=(a,b)=>distance(points[a],points[b],ratio)
+  const span=Math.max(d(0,9),d(5,17))
+  if(span<Math.max(.009,body.width*.055)||span>body.width*1.45)return null
+  if(points.some(p=>distance(p,points[0],ratio)>span*3.6))return null
+  const center=blend(points[0],points[9],.55)
+  const chest=body.inside(center)||body.inside(points[0])
+  const error=visible(wrist)?distance(points[0],wrist,ratio):Infinity
+  const supported=error<Math.max(span*.85,body.width*.16)
+  if(chest&&visible(wrist)&&!supported&&(wrist.visibility??1)>.7)return null
+  return {points,world,span,center,chest,supported}
+}
+
+function trackHand(state,next,now,dt,body,ratio){
+  if(now-state.seen>(next?420:155))state.hand=null
+  const last=state.hand
+  if(!next){
+    state.pending=null
+    return last
+  }
+  const movement=last?distance(last.center,next.center,ratio):Infinity
+  const jump=last&&(movement>body.width*(next.chest ? .29 : .54)||
+    next.span>last.span*1.9||next.span<last.span*.52)
+  if(!last||jump){
+    const pending=state.pending
+    const close=pending&&distance(pending.center,next.center,ratio)<Math.max(next.span,body.width*.28)
+    const count=close?pending.count+1:1
+    state.pending={center:next.center,count}
+    // A real hand can rest on the chest. Require corroboration, not a
+    // permanent exclusion rectangle. A single spurious frame never wins.
+    const required=next.chest?(next.supported?3:5):(next.supported?2:3)
+    if(count<required)return last
+  }else{
+    const t=gain(dt,movement,body.width)
+    next.points=next.points.map((p,i)=>blend(last.points[i],p,
+      Math.max(t,gain(dt,distance(last.points[i],p,ratio),next.span*2))))
+    if(next.world?.length===21&&last.world?.length===21){
+      next.world=next.world.map((p,i)=>blend(last.world[i],p,Math.max(t,.48)))
+    }
+    next.center=blend(last.center,next.center,t)
+  }
+  state.pending=null
+  state.seen=now
+  state.hand=next
+  return next
+}
+
+// Pose wrists also drive the arms when no detailed hand is visible. Gate
+// those independently so a rejected chest detection cannot move the paw.
+function trackJoint(state,p,now,dt,body,ratio,wrist){
+  if(now-state.seen>(visible(p)?420:175))state.point=null
+  const last=state.point
+  if(!visible(p)){
+    state.pending=null
+    return last
+  }
+  const change=last?distance(last,p,ratio):Infinity
+  const chest=wrist&&body.inside(p)
+  if((chest&&(!last||change>body.width*.22))||(last&&change>body.width*.48)){
+    const pending=state.pending
+    const count=pending&&distance(pending.p,p,ratio)<body.width*.25?pending.count+1:1
+    state.pending={p,count}
+    if(count<(chest?4:2))return last
+  }
+  state.pending=null
+  state.seen=now
+  state.point=last?blend(last,p,gain(dt,change,body.width)):{...p}
+  return state.point
+}
+
+export function createTrackingFilter(){
+  let previous,states={}
+  return function filter(result,ratio,now){
+    const raw=result.poseLandmarks?.[0]
+    const pose=raw?.slice()
+    const body=torso(raw,ratio)
+    const hands={landmarks:[],worldLandmarks:[],sides:[]}
+    const dt=Math.max(10,Math.min(120,now-previous||40))
+    if(previous===undefined||now-previous>450||!raw&&!result.faceLandmarks?.[0])states={}
+    previous=now
+    // Anatomical right maps to the rig's negative X before the CSS mirror.
+    for(const [name,side,w] of [['right','L',16],['left','R',15]]){
+      const state=states[side]??={elbow:{},wrist:{}}
+      const next=candidate(result[name+'HandLandmarks']?.[0],result[name+'HandWorldLandmarks']?.[0],
+        raw?.[w],body,ratio)
+      const hand=trackHand(state,next,now,dt,body,ratio)
+      if(hand){
+        hands.landmarks.push(hand.points)
+        hands.worldLandmarks.push(hand.world)
+        hands.sides.push(side)
+      }
+      if(pose){
+        for(const [index,joint] of [[w-2,state.elbow],[w,state.wrist]]){
+          const point=trackJoint(joint,raw[index],now,dt,body,ratio,index===w)
+          pose[index]=point??{...raw[index],visibility:0}
+        }
+      }
+    }
+    return {pose,hands}
+  }
+}

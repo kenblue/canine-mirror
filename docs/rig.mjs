@@ -407,19 +407,22 @@ export async function createRig(canvas){
       const size=heightScale>0?T.MathUtils.lerp(shoulderScale,clamp(heightScale,shoulderScale*.85,shoulderScale*1.2),.8):shoulderScale
       targetScale=clamp(size,faceScale*.82,faceScale*1.25)
     }
-    scale=first?targetScale:T.MathUtils.lerp(scale,targetScale,.35)
+    const resizeRate=clamp(.2+Math.abs(targetScale-scale)/scale*2,.2,.75)
+    scale=first?targetScale:T.MathUtils.lerp(scale,targetScale,resizeRate)
     root.scale.setScalar(scale)
-    rotate('Chest',Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),.32)
+    rotate('Chest',Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),.25)
     const rotation=hasFace?faceRotation(face,landmarks,point,across):bones.Chest.getWorldQuaternion(Q())
     const angles=new T.Euler().setFromQuaternion(rotation,'YXZ')
     angles.x=clamp(angles.x,-.56,.55)
     angles.y=clamp(angles.y,-1.1,1.1)
     angles.z=clamp(angles.z,-.65,.65)
-    rotate('Head',Q().setFromEuler(angles))
+    const head=Q().setFromEuler(angles)
+    rotate('Head',head,clamp(.32+head.angleTo(bones.Head.getWorldQuaternion(Q()))*1.6,.32,.85))
     // Move the whole avatar to the detected eye line, preserving the
     // relative positions of the neck and shoulder joints.
     const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
-    root.position.addScaledVector(delta(anchor,eyes),first?1:.72)
+    const offset=delta(anchor,eyes)
+    root.position.addScaledVector(offset,first?1:clamp(.32+offset.length()/scale*9,.32,.92))
     const expression={}
     for(const {categoryName,score} of face?.faceBlendshapes?.[0]?.categories??[]){
       const key=categoryName.replace('browOuter','browOutter')
@@ -447,7 +450,7 @@ export async function createRig(canvas){
       if(assigned[side]){
         state.hand=assigned[side]
         state.time=now
-      }else if(now-state.time>180)state.hand=null
+      }else if(hands?.sides||now-state.time>180)state.hand=null
       const hand=state.hand
       const dt=now-(state.last??now)
       state.last=now
