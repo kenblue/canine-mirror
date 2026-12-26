@@ -40,59 +40,6 @@ function addTattoo(material,mask,matcap){
       `)
   }
 }
-// The FBX has a single forearm bone. Add coincident skinning bones so
-// each cross-section can rotate around the same elbow-to-wrist axis.
-function prepareForearm(bones,byName,rest,side){
-  const forearm=byName['forearm.'+side]
-  const origin=rest[forearm.name]
-  const span=byName['hand.'+side].position.clone()
-  const axis=span.clone().normalize()
-  const segments=12
-  const indices=[bones.indexOf(forearm)]
-  const helpers=[]
-  for(let i=1;i<=segments;i++){
-    const helper=new T.Bone()
-    helper.name='forearmTwist.'+side+'.'+i
-    forearm.add(helper)
-    indices.push(bones.length)
-    bones.push(helper)
-    helpers.push(helper)
-  }
-  return {
-    axis,
-    bind(positions,skinIndices,weights){
-      const position=V()
-      for(let vertex=0;vertex<positions.length/3;vertex++){
-        const start=vertex*4
-        let slot=-1,free=-1
-        for(let i=start;i<start+4;i++){
-          if(!weights[i])free=i
-          else if(skinIndices[i]===indices[0])slot=i
-        }
-        if(slot<0)continue
-        position.fromArray(positions,vertex*3).sub(origin)
-        const along=position.dot(axis)/span.length()
-        const section=segments*(1-T.MathUtils.smoothstep(along,0,.95))
-        const lower=Math.floor(section)
-        // Interpolate adjacent rotations while preserving the original
-        // total forearm weight and all other skinning influences.
-        if(free<0||section===lower){
-          skinIndices[slot]=indices[Math.round(section)]
-          continue
-        }
-        skinIndices[slot]=indices[lower]
-        skinIndices[free]=indices[lower+1]
-        weights[free]=weights[slot]*(section-lower)
-        weights[slot]-=weights[free]
-      }
-    },
-    rotate(angle){
-      // Helpers inherit the wrist-end rotation and undo progressively
-      // more of it toward the elbow. Their origins stay on the axis.
-      for(let i=0;i<segments;i++)helpers[i].quaternion.setFromAxisAngle(axis,-angle*(i+1)/segments)
-    }
-  }
-}
 function smoothChestNormals(geometry,bones){
   // The FBX splits the chest into patches, including coincident vertices
   // with slightly different UVs. Share lighting across those boundaries.
@@ -145,8 +92,6 @@ async function loadModel(data,scene){
     bones.push(b)
     byName[b.name]=b
   }
-  const forearms={}
-  for(const side of ['L','R'])forearms[side]=prepareForearm(bones,byName,rest,side)
   root.updateMatrixWorld(true)
   const skeleton=new T.Skeleton(bones),textures={},shapes={},morphs={}
   const shapeLayers={}
@@ -171,7 +116,6 @@ async function loadModel(data,scene){
       for(let k=0;k<4;k++)weights[j*4+k]=float()
     }
     const pos=new T.BufferAttribute(positions,3)
-    for(const forearm of Object.values(forearms))forearm.bind(positions,indices,weights)
     geo.setAttribute('position',pos)
     geo.setAttribute('uv',new T.BufferAttribute(uv,2))
     geo.setAttribute('skinIndex',new T.BufferAttribute(indices,4))
@@ -262,7 +206,7 @@ async function loadModel(data,scene){
   }
   if(offset!==data.byteLength)throw Error('角色数据长度异常')
   await Promise.all(pending)
-  return {root,rest,bones:byName,shapes,morphs,shapeLayers,forearms}
+  return {root,rest,bones:byName,shapes,morphs,shapeLayers}
 }
 export async function createRig(canvas){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
@@ -276,7 +220,7 @@ export async function createRig(canvas){
   const response=await fetch('canine.bin?v=7')
   if(!response.ok)throw Error('角色下载失败')
   const data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const {root,rest,bones,shapes,morphs,shapeLayers,forearms}=await loadModel(data,scene)
+  const {root,rest,bones,shapes,morphs,shapeLayers}=await loadModel(data,scene)
   let aspect=1,scale=1,first=true,leftIndex=12
   function resize(){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -309,11 +253,10 @@ export async function createRig(canvas){
     const projectedLength=v=>Math.hypot(v.x,v.y)
     const reach=delta(shoulder,wrist)
     const desiredUpper=projectedLength(upper),desiredLower=projectedLength(lower)
-    // Allow modest proportion differences without stretching the paws.
+    // Only the upper arm can absorb a small difference in proportions.
+    // The forearm keeps its bind length, even when the hand is close.
     const upperScale=clamp(desiredUpper/a,1,1.16)
-    const lowerScale=clamp(desiredLower/b,1,1.16)
     a*=upperScale
-    b*=lowerScale
     const span=projectedLength(reach)
     if(span>a+b){
       reach.multiplyScalar((a+b)/span)
@@ -358,7 +301,7 @@ export async function createRig(canvas){
       }
     }
     state.depth=[upper.z,lower.z]
-    return {upper,lower,upperScale,lowerScale}
+    return {upper,lower,upperScale}
   }
 
   function solveArm(side,elbow,wrist,measuredElbow,forward=0,state={}){
@@ -366,13 +309,12 @@ export async function createRig(canvas){
     const shoulder=bones[upper].getWorldPosition(V())
     const u=delta(rest[upper],rest[lower]),v=delta(rest[lower],rest[palm])
     const a=u.length()*scale,b=v.length()*scale
-    let upperDir,lowerDir,upperScale=1,lowerScale=1
+    let upperDir,lowerDir,upperScale=1
     if(measuredElbow){
       const fit=fitArm(shoulder,elbow,wrist,a,b,forward,state)
       upperDir=fit.upper
       lowerDir=fit.lower
       upperScale=fit.upperScale
-      lowerScale=fit.lowerScale
     }else{
       // When the elbow is occluded, aim the chain at the wrist and use
       // the last bend direction or a relaxed elbow as the guide.
@@ -397,8 +339,8 @@ export async function createRig(canvas){
       lowerDir=axis.clone().multiplyScalar(length).sub(upperDir)
     }
     bones[upper].scale.setScalar(upperScale)
-    bones[lower].scale.setScalar(lowerScale/upperScale)
-    bones[palm].scale.setScalar((state.palmSize??1)/lowerScale)
+    bones[lower].scale.setScalar(1/upperScale)
+    bones[palm].scale.setScalar(state.palmSize??1)
     const swing=aim(u,upperDir)
     rotate(upper,swing,1)
     const bendRotation=aim(v.applyQuaternion(swing),lowerDir).multiply(swing)
@@ -407,14 +349,15 @@ export async function createRig(canvas){
   }
 
   function twistForearm(side,bend,palmRotation,state,dt){
-    const forearm=forearms[side]
+    const forearm=bones['forearm.'+side]
+    const axis=bones['hand.'+side].position.clone().normalize()
     const previous=state.twist??0
     let target=0
     if(palmRotation){
       // Decompose the hand's rotation relative to the bent forearm.
       // Only the component around the bone axis belongs to the forearm.
       const relative=bend.clone().invert().multiply(palmRotation)
-      const axial=V(relative.x,relative.y,relative.z).dot(forearm.axis)
+      const axial=V(relative.x,relative.y,relative.z).dot(axis)
       const strength=Math.hypot(axial,relative.w)
       const angle=2*Math.atan2(axial,relative.w)
       const difference=Math.atan2(Math.sin(angle-previous),Math.cos(angle-previous))
@@ -425,8 +368,9 @@ export async function createRig(canvas){
     }
     const rate=first?1:1-Math.exp(-Math.max(1,dt)/(palmRotation?22:95))
     state.twist=T.MathUtils.lerp(previous,target,rate)
-    bones['forearm.'+side].quaternion.multiply(Q().setFromAxisAngle(forearm.axis,state.twist))
-    forearm.rotate(state.twist)
+    // One rigid rotation for the entire forearm. The wrist keeps the
+    // remaining bend through its world-space palm target.
+    forearm.quaternion.multiply(Q().setFromAxisAngle(axis,state.twist))
   }
 
   function trackPalm(side,hand,state,rate){
@@ -632,7 +576,6 @@ export async function createRig(canvas){
     const wave=Q().setFromAxisAngle(V(0,1,0),1.45).multiply(Q().setFromAxisAngle(V(0,0,1),-2.15))
     twistForearm('L',bend,wave,{},0)
     rotate('hand.L',wave)
-    forearms.R.rotate(0)
     const other=bones['upper_arm.R'].getWorldPosition(V())
     const lowered=other.clone().add(V(.12,-.23,.04).multiplyScalar(scale))
     solveArm('R',lowered,lowered.clone().add(V(-.055,-.22,.06).multiplyScalar(scale)))

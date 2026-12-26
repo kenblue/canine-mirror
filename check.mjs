@@ -70,7 +70,7 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=9':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=10':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -249,7 +249,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=9')
+   const {createRig}=await import('./rig.mjs?v=10')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -329,6 +329,10 @@ try{
    window.testWrist=()=>{
      const sides=['L','R']
      const wrists={}
+     const body=bones.Hips.parent.parent.getObjectByName('Body')
+     const {skinIndex,skinWeight}=body.geometry.attributes
+     const rigidVertices={}
+     let maxDistortion=0
      for(const side of sides){
        const index=side==='L'?12:11
        const x=side==='L'?-.167:.167
@@ -342,6 +346,13 @@ try{
        const palm=bones['hand.'+side]
        const axis=palm.position.clone().normalize()
        const base=palm.parent.getWorldQuaternion(new Quaternion())
+       const boneIndex=body.skeleton.bones.indexOf(palm.parent)
+       const vertices=[]
+       for(let i=0;i<skinIndex.count;i++){
+         if(skinIndex.getX(i)===boneIndex&&skinWeight.getX(i)>.99999)vertices.push(i)
+       }
+       if(vertices.length<30)throw Error('Missing rigid forearm vertices '+side)
+       rigidVertices[side]=vertices
        const points=[new Vector3()]
        for(const name of ['thumb','f_index','f_middle','f_ring','f_pinky']){
          let offset=new Vector3()
@@ -374,6 +385,15 @@ try{
          const twist=2*Math.atan2(Math.abs(new Vector3(local.x,local.y,local.z).dot(axis)),Math.abs(local.w))
          const error=expected[side].angleTo(palm.getWorldQuaternion(new Quaternion()))
          const shift=pos(palm.name).distanceTo(position)
+         // Compare the deformed skin in the moving bone's local space.
+         // A rotating rigid piece has the same local surface at every angle.
+         const forearm=palm.parent
+         const inverse=forearm.matrixWorld.clone().invert()
+         const samples=rigidVertices[side].map(i=>body.getVertexPosition(i,new Vector3()).applyMatrix4(inverse))
+         const reference=wrists[side].reference??=samples
+         for(const [i,point] of samples.entries())maxDistortion=Math.max(maxDistortion,point.distanceTo(reference[i]))
+         if(maxDistortion>1e-5)throw Error('Forearm surface warped '+maxDistortion)
+         if(Math.abs(forearm.getWorldScale(new Vector3()).x-bones.Hips.getWorldScale(new Vector3()).x)>1e-6)throw Error('Forearm stretched')
          if(twist>.32||error>.22||shift>.025)throw Error('Wrist '+side+' '+[angle,twist,error,shift])
          results.push(twist)
        }
@@ -382,18 +402,18 @@ try{
      for(let i=0;i<=16;i++)step(i*.17)
      for(let i=16;i>=-16;i--)step(i*.17)
      console.log('Both palms rotated through ±156 degrees. Maximum wrist twist in degrees:',Math.max(...results)*180/Math.PI)
+     console.log('Maximum forearm surface displacement in local coordinates:',maxDistortion)
      for(let i=0;i<12;i++)update(face,pose,empty,ratio,1,frame++*45,world)
      for(const side of sides){
-       const elbow=bones['forearm.'+side]
-       if(elbow.getObjectByName('forearmTwist.'+side+'.12').quaternion.angleTo(new Quaternion())>.04)throw Error('Twist persisted after hand loss')
+       const rotation=bones['forearm.'+side].getWorldQuaternion(new Quaternion())
+       if(rotation.angleTo(wrists[side].base)>.04)throw Error('Twist persisted after hand loss')
      }
      step(0)
      for(let i=1;i<=10;i++)step(i*.15)
      for(let i=1;i<=10;i++)step(1.5-i*.15)
      for(const side of sides){
-       const elbow=bones['forearm.'+side]
-       const helper=elbow.getObjectByName('forearmTwist.'+side+'.12')
-       if(helper.quaternion.angleTo(new Quaternion())>.09)throw Error('Twist did not return to neutral')
+       const rotation=bones['forearm.'+side].getWorldQuaternion(new Quaternion())
+       if(rotation.angleTo(wrists[side].base)>.09)throw Error('Twist did not return to neutral')
      }
    }
    window.legModel=()=>{

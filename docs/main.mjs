@@ -1,4 +1,4 @@
-import {createRig} from './rig.mjs?v=9'
+import {createRig} from './rig.mjs?v=10'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
