@@ -60,6 +60,47 @@ try{
    console.log('Expression, both hands, reversed shoulders, bad hip positions and tracking dropout OK')
  })
  await page.screenshot({path:new URL('pose.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
+ await page.evaluate(async()=>{
+   const {createRig}=await import('./rig.mjs')
+   const canvas=document.createElement('canvas')
+   canvas.id='avatar'
+   document.querySelector('canvas:not(#background)').replaceWith(canvas)
+   const rig=await createRig(canvas)
+   const ratio=.75,aspect=innerWidth/innerHeight
+   // A portrait viewport crops the wider front-camera image. Supply
+   // points in the unmirrored camera coordinates, as the tracker does.
+   const p=(x,y,z=0)=>({x:.5+(.5-x)*aspect/ratio,y,z,visibility:1})
+   const points=Array.from({length:478},()=>p(.32,.47))
+   points[33]=p(.44,.47);points[263]=p(.2,.47)
+   points[234]=p(.55,.47);points[454]=p(.09,.47)
+   const face={faceLandmarks:[points],facialTransformationMatrixes:[{data:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],faceBlendshapes:[{categories:[]}]}
+   const pose=Array.from({length:33},()=>p(.5,.9))
+   pose[11]=p(.04,.71);pose[12]=p(.62,.71)
+   pose[13]=p(.03,.95);pose[14]=p(.94,.91,-.1)
+   pose[15]=p(.05,1);pose[16]=p(.82,.71,-.75)
+   const hands={landmarks:[],worldLandmarks:[],handedness:[[{categoryName:'Right'}]]}
+   const world=[{x:0,y:0,z:0}]
+   for(let f=0;f<5;f++)for(let j=0;j<4;j++)world.push({
+     x:(2-f)*.023,y:f===0?-.025-j*.015:-.09-j*.024,z:0
+   })
+   hands.worldLandmarks=[world]
+   const vector=()=>rig.bones.Head.position.clone().set(0,0,0)
+   function update(x,y,ms){
+     const screen=world.map(q=>p(x-q.x*1.25/aspect,y+q.y*1.25))
+     hands.landmarks=[screen]
+     rig.update(face,pose,hands,ratio,1,ms)
+     const wrist=rig.bones['hand.L'].getWorldPosition(vector())
+     const palm=wrist.clone().lerp(rig.bones['f_middle.01.L'].getWorldPosition(vector()),.55)
+     const expectedX=(screen[0].x*.45+screen[9].x*.55-.5)*ratio
+     const expectedY=.5-screen[0].y*.45-screen[9].y*.55
+     return Math.hypot(palm.x-expectedX,palm.y-expectedY)*innerHeight
+   }
+   const errors=[update(.82,.71,0),update(.72,.63,70),update(.91,.61,140),update(.83,.7,210)]
+   console.log('Portrait palm errors in CSS px:',errors.map(e=>e.toFixed(2)))
+   if(Math.max(...errors)>10)throw Error('Palm lag or projection error')
+   document.querySelector('section').hidden=true
+ })
+ await page.screenshot({path:new URL('wave.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:1080,height:844})
  await page.evaluate(async()=>{
    const {createRig}=await import('./rig.mjs')
