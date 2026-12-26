@@ -51,6 +51,11 @@ function testHandFilter(){
  assert.ok(onlyArms.pose.slice(17,23).every(p=>p===null))
  assert.equal(count(armFilter(frame(.25),1,120)),0)
  assert.equal(count(armFilter(frame(.25),1,160)),1)
+ const reach=frame(.5,.08)
+ reach.poseLandmarks[0][16].z=-.65
+ for(const p of reach.rightHandLandmarks[0])p.y=.56+3*(p.y-.56)
+ const nearFilter=createTrackingFilter()
+ for(let i=0;i<3;i++)assert.equal(count(nearFilter(reach,1,i*50)),i===2?1:0)
  console.log('Chest flash, wrist mismatch, jitter, wave, dropout and genuine chest gesture OK')
 }
 testHandFilter()
@@ -65,7 +70,7 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=5':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=6':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -215,6 +220,78 @@ try{
    document.querySelector('section').hidden=true
  })
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
+ await page.setViewportSize({width:540,height:720})
+ await page.evaluate(async()=>{
+   const {createRig}=await import('./rig.mjs?v=6')
+   const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
+   const canvas=document.createElement('canvas')
+   canvas.id='avatar'
+   document.querySelector('#avatar').replaceWith(canvas)
+   const {bones,update,clear}=await createRig(canvas)
+   const pos=name=>bones[name].getWorldPosition(new Vector3())
+   const angles=()=>new Euler().setFromQuaternion(bones.Chest.getWorldQuaternion(new Quaternion()),'ZXY')
+   const ratio=.75
+   const p=(x,y,z=0)=>({x:.5+x/ratio,y,z:z/ratio,visibility:1})
+   const mesh=Array.from({length:478},()=>p(0,.28))
+   mesh[33]=p(-.045,.28);mesh[263]=p(.045,.28)
+   mesh[234]=p(-.08,.28);mesh[454]=p(.08,.28)
+   mesh[10]=p(0,.20);mesh[152]=p(0,.42)
+   const face={faceLandmarks:[mesh]}
+   const pose=Array.from({length:33},()=>p(0,.86))
+   const world=Array.from({length:33},()=>({x:0,y:0,z:0}))
+   const empty={landmarks:[],worldLandmarks:[],sides:[]}
+   function turn(x,y,z,offscreen=false,locked=false){
+     clear()
+     const q=new Euler(x,y,z,'ZXY')
+     for(const i of [11,12,23,24]){
+       const v=new Vector3(i%2 ? .167 : -.167,i<20?0:-.4,0).applyEuler(q)
+       pose[i]=p(v.x,.522-v.y,-v.z)
+       world[i]={x:v.x,y:-v.y,z:-v.z}
+       if(i>20&&offscreen){pose[i].y=1.25;pose[i].visibility=.1}
+     }
+     update(face,pose,empty,ratio,1,0,world,locked)
+     return angles()
+   }
+   for(const sign of [-1,1]){
+     const a=turn(.43*sign,1.02*sign,.2*sign)
+     if(a.x*sign<.3||a.y*sign<.89||a.z*sign<.09)throw Error('Torso angle '+a.toArray())
+     if(turn(.45*sign,.4,0,true).x*sign<.21)throw Error('Lost pitch without hips')
+     const b=turn(.45*sign,.86,.2,false,true)
+     if(Math.hypot(b.x,b.y,b.z)>.001)throw Error('Front lock')
+   }
+   // No arm measurements in this view. Check that the relaxed arms turn
+   // with the torso instead of aiming at a fabricated center-of-frame wrist.
+   for(const i of [13,14,15,16])pose[i].visibility=0
+   turn(-.35,.88,0)
+   window.reachModel=()=>{
+     turn(0,0,0)
+     for(const side of ['L','R']){
+       const sign=side==='L'?-1:1,index=side==='L'?12:11
+       const x=.167*sign
+       pose[index+2]=p(x,.525,-.27)
+       pose[index+4]=p(x,.522,-.54)
+       world[index+2]={x,y:0,z:-.27}
+       world[index+4]={x,y:0,z:-.54}
+       const hand=[p(x,.522)]
+       for(let f=0;f<5;f++)for(let j=0;j<4;j++)hand.push(p(x+(f-2)*sign*.052,.317-j*.052))
+       const hands={sides:[side],landmarks:[hand],worldLandmarks:[]}
+       for(const mode of ['pose only','close hand','occluded joints']){
+         clear()
+         if(mode==='occluded joints')pose[index+2].visibility=pose[index+4].visibility=0
+         update(face,pose,mode==='pose only'?empty:hands,ratio,1,80,world)
+         const shoulder=pos('upper_arm.'+side),elbow=pos('forearm.'+side),wrist=pos('hand.'+side)
+         const length=elbow.distanceTo(shoulder)+wrist.distanceTo(elbow)
+         const fraction=(wrist.z-shoulder.z)/length
+         if(!(fraction>.96&&elbow.z>shoulder.z&&elbow.z<wrist.z))throw Error(mode+' forward depth '+fraction)
+         if(mode!=='pose only'&&bones['hand.'+side].scale.x<1.8)throw Error('Close hand size')
+       }
+     }
+     console.log('Torso yaw, pitch, roll, front lock and forward reach with and without hand landmarks OK')
+   }
+ })
+ await page.screenshot({path:'torso-turn.png'})
+ await page.evaluate(()=>window.reachModel())
+ await page.screenshot({path:'reach.png'})
  await page.setViewportSize({width:390,height:844})
  await page.reload()
  await page.waitForSelector('#start:enabled')
@@ -314,12 +391,16 @@ try{
      assert.equal(lens,rear?'environment':'user')
    }
    await checkLens(false)
+   assert.equal(await page.getAttribute('#lockFront','aria-pressed'),'false')
+   await page.click('#lockFront')
    await page.click('#hands')
    await checkLens(false,true,false)
    await page.click('#arms')
    await checkLens(false,false)
    await page.click('#flip')
    await checkLens(true,false)
+   assert.equal(await page.getAttribute('#lockFront','aria-pressed'),'true')
+   await page.click('#lockFront')
    await page.click('#points')
    await page.evaluate(()=>window.framesSeen=0)
    await page.waitForFunction(()=>window.framesSeen>10)

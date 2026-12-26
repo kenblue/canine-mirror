@@ -1,5 +1,5 @@
-import {createRig} from './rig.mjs?v=4'
-import {createTrackingFilter} from './tracking.mjs?v=5'
+import {createRig} from './rig.mjs?v=6'
+import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
@@ -7,9 +7,11 @@ const get=id=>document.getElementById(id)
 const video=document.querySelector('video'),controls=document.querySelector('footer')
 const stage=document.querySelector('main'),flip=get('flip'),notice=get('notice')
 const arms=get('arms'),handSwitch=get('hands')
+const lockFront=get('lockFront')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
+const liveControls=[controls,points,arms,handSwitch,flip,lockFront]
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
 let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
@@ -52,6 +54,7 @@ function showPoints(on){
   expressions.textContent=''
 }
 points.onclick=()=>showPoints(overlay.hidden)
+lockFront.onclick=()=>lockFront.setAttribute('aria-pressed',String(lockFront.getAttribute('aria-pressed')!=='true'))
 arms.onclick=()=>{
   trackArms=!trackArms
   arms.setAttribute('aria-pressed',String(trackArms))
@@ -85,7 +88,7 @@ function stop(){
   session++
   releaseCamera()
   stage.classList.remove('rear')
-  controls.hidden=points.hidden=arms.hidden=handSwitch.hidden=flip.hidden=true
+  for(const element of liveControls)element.hidden=true
   showPoints(false)
   intro.hidden=false
   start.disabled=false
@@ -126,7 +129,8 @@ async function openCamera(target,current,strict=false,oldId){
 function resumeCamera(){
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
-  controls.hidden=points.hidden=arms.hidden=handSwitch.hidden=flip.hidden=flip.disabled=false
+  for(const element of liveControls)element.hidden=false
+  flip.disabled=false
   get('photo').disabled=true
   intro.hidden=true
   lastTime=-1
@@ -291,7 +295,7 @@ function renderFrame(result,ratio,crop,box,now){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
   if(!overlay.hidden)drawPoints(box,result,pose,hands)
-  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0])
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true')
   get('photo').disabled=!rendered
   drawBackground(box,result)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4

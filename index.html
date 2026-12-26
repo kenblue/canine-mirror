@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <main>
@@ -18,10 +18,11 @@
 <button id="points" class="toggle" aria-pressed="false" aria-controls="landmarks expressions" title="在相机原图上查看关键点" hidden>关键点<span></span></button>
 <button id="arms" class="toggle" aria-pressed="true" aria-label="跟踪手臂和手" title="跟踪双臂、手掌和手指" hidden>手臂和手<span></span></button>
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
+<button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <div id="notice" role="status" hidden></div>
 <div id="expressions" hidden></div>
 <section id="intro"><h1>变身时刻</h1><p>让脸、双肩和手肘入镜，试试眨眼、微笑和挥爪</p><button id="start" disabled>开启前置摄像头</button><small>画面仅在本机处理</small></section>
 <footer hidden><button id="mode">切换到影棚</button><button id="photo" aria-label="拍照"></button><button id="stop">关闭相机</button></footer>
 </main>
-<script type="module" src="main.mjs?v=5"></script>
+<script type="module" src="main.mjs?v=6"></script>
 </body></html>

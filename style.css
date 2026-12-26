@@ -17,10 +17,11 @@ svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
 #flip,.toggle{display:flex;align-items:center;gap:10px;min-height:44px;top:calc(65px + env(safe-area-inset-top));padding:8px 12px}
 .toggle{right:clamp(16px,5vw,50px);min-width:119px;justify-content:space-between}
 #arms,#hands{top:calc(116px + env(safe-area-inset-top))}
+#lockFront{top:calc(167px + env(safe-area-inset-top))}
 #flip,#arms{left:clamp(16px,5vw,50px);right:auto}
 #flip{min-width:119px;justify-content:center}
 #flip svg{width:20px;transform:none}
-#notice{top:calc(170px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;padding:9px 15px}
+#notice{top:calc(219px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;padding:9px 15px;pointer-events:none}
 .toggle span{display:block;width:32px;height:19px;padding:3px;border-radius:12px;background:#ffffff40}
 .toggle span:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
 .toggle[aria-pressed=true] span{background:#dcff80}

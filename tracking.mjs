@@ -11,11 +11,15 @@ function gain(dt,displacement,scale){
   return 1-Math.exp(-dt/(14+94/(1+speed*speed*2)))
 }
 
-function torso(pose,ratio){
+function torso(pose,ratio,face){
+  // Shoulder separation shrinks in a profile view. Use the face as a
+  // second reference to avoid rejecting a nearby hand as impossibly large.
+  const faceSpan=valid(face?.[234])&&valid(face?.[454])?distance(face[234],face[454],ratio):0
   const l=pose?.[11],r=pose?.[12]
-  if(!visible(l)||!visible(r))return {width:.32,inside:()=>false}
-  const width=Math.max(.08,distance(l,r,ratio))
-  const ux=(l.x-r.x)*ratio/width,uy=(l.y-r.y)/width
+  if(!visible(l)||!visible(r))return {width:Math.max(.32,faceSpan*2),inside:()=>false}
+  const projected=Math.max(.01,distance(l,r,ratio))
+  const width=Math.max(.08,projected,faceSpan*1.85)
+  const ux=(l.x-r.x)*ratio/projected,uy=(l.y-r.y)/projected
   return {width,inside(p){
     const x=(p.x-(l.x+r.x)/2)*ratio/width,y=(p.y-(l.y+r.y)/2)/width
     const down=y*ux-x*uy
@@ -23,18 +27,19 @@ function torso(pose,ratio){
   }}
 }
 
-function candidate(points,world,wrist,body,ratio){
+function candidate(points,world,wrist,body,ratio,forward){
   if(points?.length!==21||!points.every(valid))return null
   const d=(a,b)=>distance(points[a],points[b],ratio)
   const span=Math.max(d(0,9),d(5,17))
-  if(span<Math.max(.009,body.width*.055)||span>body.width*1.45)return null
+  if(span<Math.max(.009,body.width*.055)||span>body.width*(forward?2.3:1.6))return null
   if(points.some(p=>distance(p,points[0],ratio)>span*3.6))return null
   const center=blend(points[0],points[9],.55)
   const chest=body.inside(center)||body.inside(points[0])
   const error=visible(wrist)?distance(points[0],wrist,ratio):Infinity
   const supported=error<Math.max(span*.85,body.width*.16)
-  if(chest&&visible(wrist)&&!supported&&(wrist.visibility??1)>.7)return null
-  return {points,world,span,center,chest,supported}
+  const near=span>body.width*.46&&(forward||span>body.width*.68)
+  if(chest&&!near&&visible(wrist)&&!supported&&(wrist.visibility??1)>.7)return null
+  return {points,world,span,center,chest,supported,near}
 }
 
 function trackHand(state,next,now,dt,body,ratio){
@@ -45,7 +50,8 @@ function trackHand(state,next,now,dt,body,ratio){
     return last
   }
   const movement=last?distance(last.center,next.center,ratio):Infinity
-  const jump=last&&(movement>body.width*(next.chest ? .29 : .54)||
+  const advancing=next.near&&last&&next.span<last.span*1.9&&movement<Math.max(next.span*.7,body.width*.35)
+  const jump=last&&!advancing&&(movement>body.width*(next.chest ? .29 : .54)||
     next.span>last.span*1.9||next.span<last.span*.52)
   if(!last||jump){
     const pending=state.pending
@@ -54,7 +60,7 @@ function trackHand(state,next,now,dt,body,ratio){
     state.pending={center:next.center,count}
     // A real hand can rest on the chest. Require corroboration, not a
     // permanent exclusion rectangle. A single spurious frame never wins.
-    const required=next.chest?(next.supported?3:5):(next.supported?2:3)
+    const required=next.chest?(next.supported||next.near?3:5):(next.supported?2:3)
     if(count<required)return last
   }else{
     const t=gain(dt,movement,body.width)
@@ -108,7 +114,7 @@ export function createTrackingFilter(){
       previous=undefined
       return {pose,hands}
     }
-    const body=torso(raw,ratio)
+    const body=torso(raw,ratio,result.faceLandmarks?.[0])
     if(!trackHands)pose?.fill(null,17,23)
     const dt=Math.max(10,Math.min(120,now-previous||40))
     if(previous===undefined||now-previous>450||!raw&&!result.faceLandmarks?.[0])states={}
@@ -117,8 +123,11 @@ export function createTrackingFilter(){
     for(const [name,side,w] of [['right','L',16],['left','R',15]]){
       const state=states[side]??={elbow:{},wrist:{}}
       if(trackHands){
+        const metric=result.poseWorldLandmarks?.[0]
+        const forward=metric?.[w-4]?.z-metric?.[w]?.z>.2||
+          (raw?.[w-4]?.z-raw?.[w]?.z)*ratio>body.width*.6
         const next=candidate(result[name+'HandLandmarks']?.[0],result[name+'HandWorldLandmarks']?.[0],
-          raw?.[w],body,ratio)
+          raw?.[w],body,ratio,forward)
         const hand=trackHand(state,next,now,dt,body,ratio)
         if(hand){
           hands.landmarks.push(hand.points)

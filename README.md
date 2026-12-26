@@ -1,10 +1,14 @@
 # 兽镜 · Canine Mirror
 
-手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=5)。允许前置相机访问后，先让脸、肩膀和双肘一起入镜，再张开双手试试挥爪、握拳和微笑。摄像头画面仅在当前浏览器处理。
+手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=6)。允许前置相机访问后，先让脸、肩膀和双肘一起入镜，再张开双手试试挥爪、握拳和微笑。摄像头画面仅在当前浏览器处理。
 
 开启相机后，点左上角「切到后置」即可拍摄面前的人，再点「切到前置」恢复自拍。前置画面和照片使用镜像，后置保持原方向。切换镜头会保留关键点和影棚设置，清除之前的姿势和背景缓存。若目标镜头不可用，网页会尝试恢复原镜头。关闭相机后再次开启默认使用前置。
 
 ## 在手机上对照动作
+
+默认跟随身体转向、前倾后仰和侧倾。打开「锁定正面」可固定躯干朝向，头、表情和手臂仍可单独跟随。让肩膀和腰部同时入镜有助于估计俯仰角。髋部出画时会降低对推算角度的依赖。
+
+手朝镜头伸出时，网页会结合肩、肘、腕的相对深度和画面中手掌的大小估算前伸幅度。请尽量让整个手掌入镜。单目相机不能直接测距，手掌遮住脸、手腕出画或完全侧身时仍可能丢失跟踪。
 
 「手臂和手」和「手部追踪」默认开启。单独关闭「手部追踪」，肩、肘和腕仍跟随，兽爪随前臂移动，手掌和手指放松。关闭「手臂和手」总开关则会放下双臂，再开启时恢复之前的手部设置。两种情况下脸、表情和上身都会继续跟随，关键点层只显示参与跟随的部位。Holistic 仍会统一计算全身关键点，关闭手部追踪后，手部细节仅用于在实景里遮住真人手指。
 
@@ -30,7 +34,9 @@
 
 跟踪参考 [Google 的 Holistic 网页示例](https://github.com/google-ai-edge/mediapipe-samples-web/blob/main/src/workers/holistic-landmarker.worker.ts)，每个处理帧只运行一次 Holistic。骨骼映射参考 [Kalidokit 的手指解算](https://github.com/yeemachine/kalidokit/blob/main/src/HandSolver/index.ts)、[手臂解算](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcArms.ts)和[头部姿态](https://github.com/yeemachine/kalidokit/blob/main/src/FaceSolver/calcHead.ts)，结合兽设的骨长、掌心朝向和前置镜像坐标单独适配。网页不依赖 Kalidokit 运行库。
 
-运行 `node check.mjs live` 使用 Chrome 模拟前置相机和动作，覆盖近距离挥爪、手指弯曲、左右肩交换和单手短暂丢失。测试使用临时端口 8444。可设置环境变量 `CHROME_PATH` 指定 Chrome 路径。
+身体跟踪使用 [Holistic](https://developers.google.com/edge/mediapipe/solutions/vision/holistic_landmarker) 内置的姿态组件。参考 [Pose Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker) 的 33 点布局，使用图像坐标对齐画面，再用三维坐标估算深度和躯干方向。
+
+运行 `node check.mjs live` 使用 Chrome 模拟前置相机和动作，覆盖左右手前伸、手肘被遮挡、手指弯曲、转身叠加俯仰、髋部出画和锁定正面。测试使用临时端口 8444。可设置环境变量 `CHROME_PATH` 指定 Chrome 路径。
 
 可选的端到端测试使用 [Google Holistic 测试图](https://storage.googleapis.com/mediapipe-assets/tasks/testdata/vision/male_full_height_hands.jpg)。将图片保存为本地的 `.npm-cache/holistic-test.jpg` 后运行 `node check.mjs live --fixture=.npm-cache/holistic-test.jpg`。测试通过模拟视频流验证全图和半身裁剪、表情分数、关节投影、关键点开关、拍照与关闭相机。追加 `--pages` 可验证线上页面。
 
