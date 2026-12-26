@@ -18,7 +18,7 @@ const types={html:'text/html; charset=utf-8',css:'text/css',mjs:'text/javascript
 import {siteFiles} from './site-files.mjs'
 const files = new Set(siteFiles)
 if(lan&&!ip.includes(host))throw Error('请指定本机的局域网 IPv4 地址')
-https.createServer({key:cert.private,cert:cert.cert},(req,res)=>{
+export const server=https.createServer({key:cert.private,cert:cert.cert},(req,res)=>{
   const url=req.url.split('?')[0].slice(1)
   if(!url.startsWith(key))return res.writeHead(404).end()
   const path=url.slice(key.length)||'index.html'

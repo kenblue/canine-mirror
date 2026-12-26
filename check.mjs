@@ -1,19 +1,26 @@
 import {chromium} from 'playwright-core'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
 process.env.MIRROR_PORT='8444'
-await import('./server.mjs')
+const fixture=process.argv.find(arg=>arg.startsWith('--fixture='))?.slice(10)
+const published=process.argv.includes('--pages')
+const {server}=published?{}:await import('./server.mjs')
+server?.unref()
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
 try{
- const page=await browser.newPage({viewport:{width:390,height:844},ignoreHTTPSErrors:true})
- page.on('pageerror',console.error)
+ const page=await browser.newPage({viewport:{width:390,height:844},ignoreHTTPSErrors:!published})
+ const errors=[]
+ page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto('https://127.0.0.1:8444/')
- await page.waitForTimeout(2200)
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=3':'https://127.0.0.1:8444/')
+ await page.waitForSelector('#start:enabled')
  await page.screenshot({path:new URL('preview.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.evaluate(async()=>{
    const {createRig}=await import('./rig.mjs')
    const canvas=document.createElement('canvas')
    document.querySelector('#avatar').replaceWith(canvas)
    const rig=await createRig(canvas)
+   if(Math.max(...rig.shapes.jawOpen.ids)<=65535)throw Error('Wrapped shape offsets')
    const pt=(x,y,z=0)=>({x,y,z,visibility:1})
    const points=Array.from({length:478},()=>pt(.5,.3))
    points[33]=pt(.44,.3);points[263]=pt(.56,.3)
@@ -132,12 +139,125 @@ try{
  await page.setViewportSize({width:390,height:844})
  await page.reload()
  await page.waitForSelector('#start:enabled')
- if(process.argv.includes('live')){
+ if(fixture){
+   await page.setViewportSize({width:420,height:665})
+   await page.evaluate(async data=>{
+     // Feed a known frame through the real video, WASM graph and renderer.
+     const img=new Image()
+     img.src='data:image/jpeg;base64,'+data
+     await img.decode()
+     const input=document.createElement('canvas')
+     input.width=img.width
+     input.height=img.height
+     const ctx=input.getContext('2d')
+     navigator.mediaDevices.getUserMedia=async()=>{
+       const stream=input.captureStream(15)
+       function draw(){
+         if(!stream.active)return
+         if(window.cropSample){
+           ctx.drawImage(img,55,0,402,630,0,0,input.width,input.height)
+         }else ctx.drawImage(img,0,0)
+         requestAnimationFrame(draw)
+       }
+       draw()
+       return stream
+     }
+     const {HolisticLandmarker}=await import('./node_modules/@mediapipe/tasks-vision/vision_bundle.mjs')
+     const detect=HolisticLandmarker.prototype.detectForVideo
+     window.framesSeen=0
+     HolisticLandmarker.prototype.detectForVideo=function(frame,time,callback){
+       return detect.call(this,frame,time,r=>{
+         const n=key=>r[key]?.[0]?.length||0
+         const categories=r.faceBlendshapes?.[0]?.categories??[]
+         window.detected={
+           face:n('faceLandmarks'),pose:n('poseLandmarks'),poseWorld:n('poseWorldLandmarks'),
+           left:n('leftHandLandmarks'),right:n('rightHandLandmarks'),
+           leftWorld:n('leftHandWorldLandmarks'),rightWorld:n('rightHandWorldLandmarks'),
+           expressions:categories.length,jaw:categories.find(c=>c.categoryName==='jawOpen')?.score,
+           mask:r.poseSegmentationMasks?.[0]?.width
+         }
+         if(++window.framesSeen===2)console.log('Holistic',JSON.stringify(window.detected))
+         window.sample={...r,poseSegmentationMasks:[]}
+         callback(r)
+       })
+     }
+   },readFileSync(fixture).toString('base64'))
+   await page.click('#start')
+   await page.waitForFunction(()=>window.framesSeen>=4||!document.querySelector('#start').disabled)
+   const observed=await page.evaluate(()=>window.detected)
+   console.log(observed)
+   assert.equal(observed.face,478)
+   assert.equal(observed.pose,33)
+   assert.equal(observed.poseWorld,33)
+   for(const hand of ['left','right','leftWorld','rightWorld'])assert.equal(observed[hand],21,hand)
+   assert.equal(observed.expressions,52)
+   assert.ok(Number.isFinite(observed.jaw)&&observed.mask>0)
+   assert.match(await page.innerText('#status'),/双手/)
+   await page.screenshot({path:'holistic.png'})
+   await page.click('#points')
+   await page.waitForFunction(()=>document.querySelector('#expressions').textContent.includes('%'))
+   assert.equal(await page.getAttribute('#points','aria-pressed'),'true')
+   assert.ok(await page.isVisible('#landmarks'))
+   assert.ok(!/NaN/.test(await page.innerText('#expressions')))
+   await page.screenshot({path:'holistic-points.png'})
+   await page.setViewportSize({width:390,height:700})
+   await page.evaluate(()=>{window.cropSample=true;window.framesSeen=0})
+   await page.waitForFunction(()=>window.framesSeen>=7)
+   console.log('Close-up',await page.evaluate(()=>window.detected))
+   const projection=await page.evaluate(async()=>{
+     const {createRig}=await import('./rig.mjs')
+     const {bones,update}=await createRig(document.createElement('canvas'))
+     const r=window.sample,pose=r.poseLandmarks[0]
+     const hands={sides:['L','R'],landmarks:[r.rightHandLandmarks[0],r.leftHandLandmarks[0]],
+       worldLandmarks:[r.rightHandWorldLandmarks[0],r.leftHandWorldLandmarks[0]]}
+     const ratio=638/1000
+     const world=r.poseWorldLandmarks[0]
+     update(r,pose,hands,ratio,1,0,world)
+     const errors={}
+     function compare(joint,p){
+       const v=bones[joint].getWorldPosition(bones.Head.position.clone())
+       const measured=[(p.x-.5)*ratio*innerHeight,(.5-p.y)*innerHeight]
+       const modeled=[v.x*innerHeight,v.y*innerHeight]
+       errors[joint]=Math.round(Math.hypot(modeled[0]-measured[0],modeled[1]-measured[1]))
+     }
+     for(const [i,side] of hands.sides.entries()){
+       compare('upper_arm.'+side,pose[12-i])
+       compare('forearm.'+side,pose[14-i])
+       compare('hand.'+side,hands.landmarks[i][0])
+       compare('f_middle.03.'+side,hands.landmarks[i][11])
+     }
+     if(!update({},pose,hands,ratio,1,80,world))throw Error('Lost body when face is occluded')
+     if(update({},[],{},ratio,1,160,[]))throw Error('Stale pose after tracking loss')
+     return errors
+   })
+   console.log('Joint projection errors in CSS px',projection)
+   for(const [joint,error] of Object.entries(projection)){
+     assert.ok(error<=(joint.startsWith('hand.')?12:26),joint+' error '+error)
+   }
+   await page.screenshot({path:'holistic-crop-points.png'})
+   const download=page.waitForEvent('download')
+   await page.click('#photo')
+   assert.match((await download).suggestedFilename(),/^Canine-\d+\.png$/)
+   await page.click('#points')
+   assert.ok(await page.isHidden('#landmarks'))
+   await page.screenshot({path:'holistic-crop.png'})
+   await page.click('#mode')
+   await page.waitForFunction(()=>document.querySelector('#background').getContext('2d').getImageData(0,0,1,1).data[3]===0)
+   await page.click('#stop')
+   assert.ok(await page.isHidden('#points'))
+   assert.ok(await page.evaluate(()=>document.querySelector('video').srcObject===null))
+   await page.click('#start')
+   await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('#status').textContent.includes('双手'))
+   assert.equal(await page.getAttribute('#points','aria-pressed'),'false')
+   await page.click('#stop')
+   console.log('Holistic camera, overlay, photo, studio, stop and restart OK')
+ }else if(process.argv.includes('live')){
    await page.click('#start',{timeout:10000})
-   await page.waitForTimeout(8000)
-   console.log(await page.locator('#status').innerText())
+   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('请对准面部'))
+   assert.ok(await page.isDisabled('#photo'))
    await page.screenshot({path:new URL('live.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
    await page.click('#stop',{timeout:2000})
    if(await page.evaluate(()=>document.querySelector('video').srcObject!==null))throw Error('camera not stopped')
  }
-}finally{await browser.close();process.exit()}
+ assert.deepEqual(errors,[])
+}finally{await browser.close();server?.close()}

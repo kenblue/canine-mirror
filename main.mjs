@@ -1,21 +1,22 @@
-import {createRig} from './rig.mjs?v=2'
-import {FilesetResolver,FaceLandmarker,PoseLandmarker,HandLandmarker,ImageSegmenter} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
+import {createRig} from './rig.mjs?v=3'
+import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
 const video=document.querySelector('video'),controls=document.querySelector('footer')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
+const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
-let rig,stream,trackers,live=false,studio=false,request,lastTime=-1,session=0
-let lastFace,lastBody,faceTime,poseTime,maskTime,maskData
+let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
+let maskData
 let videoCallback=false
 
 function resize(){
   rig?.resize()
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
-  background.width=Math.round(avatar.width*factor)
-  background.height=Math.round(avatar.height*factor)
+  overlay.width=background.width=Math.round(avatar.width*factor)
+  overlay.height=background.height=Math.round(avatar.height*factor)
   if(!live)rig?.preview()
 }
 window.addEventListener('resize',resize)
@@ -29,21 +30,21 @@ try{
   status.textContent='加载失败'
   intro.querySelector('p').textContent='请检查浏览器的 WebGL 支持并刷新页面'
 }
-async function loadTrackers(){
+async function loadTracker(){
   const files=await FilesetResolver.forVisionTasks('./node_modules/@mediapipe/tasks-vision/wasm')
-  const load=(type,path,options={})=>type.createFromOptions(files,{baseOptions:{modelAssetPath:path},runningMode:'VIDEO',...options})
-  const tasks=[]
-  try{
-    tasks.push(await load(FaceLandmarker,'face_landmarker.task',{outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true}))
-    tasks.push(await load(PoseLandmarker,'pose_landmarker_lite.task'))
-    tasks.push(await load(HandLandmarker,'hand_landmarker.task',{numHands:2}))
-    tasks.push(await load(ImageSegmenter,'selfie_segmenter.tflite',{outputConfidenceMasks:true}))
-    return tasks
-  }catch(error){
-    tasks.forEach(task=>task.close())
-    throw error
-  }
+  return HolisticLandmarker.createFromOptions(files,{
+    baseOptions:{modelAssetPath:'holistic_landmarker.task',delegate:'CPU'},
+    runningMode:'VIDEO',outputFaceBlendshapes:true,outputPoseSegmentationMasks:true,
+    minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.4
+  })
 }
+function showPoints(on){
+  points.setAttribute('aria-pressed',String(on))
+  overlay.hidden=expressions.hidden=!on
+  pen.clearRect(0,0,overlay.width,overlay.height)
+  expressions.textContent=''
+}
+points.onclick=()=>showPoints(overlay.hidden)
 function stop(){
   session++
   live=false
@@ -52,7 +53,8 @@ function stop(){
   stream?.getTracks().forEach(t=>t.stop())
   video.srcObject=null
   stream=null
-  controls.hidden=true
+  controls.hidden=points.hidden=true
+  showPoints(false)
   intro.hidden=false
   start.disabled=false
   start.textContent='开启前置摄像头'
@@ -80,13 +82,14 @@ start.onclick=async()=>{
     stream.getVideoTracks()[0].onended=stop
     video.srcObject=stream
     await video.play()
-    status.textContent='加载跟踪模型'
-    trackers??=await loadTrackers()
     if(current!==session)return
-    lastFace=lastBody=null
-    faceTime=poseTime=maskTime=-Infinity
+    status.textContent='加载跟踪模型'
+    loading??=loadTracker().catch(error=>{loading=null;throw error})
+    tracker=await loading
+    if(current!==session)return
     videoCallback=typeof video.requestVideoFrameCallback==='function'
-    controls.hidden=false
+    controls.hidden=points.hidden=false
+    get('photo').disabled=true
     intro.hidden=true
     lastTime=-1
     live=true
@@ -98,7 +101,6 @@ window.addEventListener('pagehide',stop)
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stop()})
 get('mode').onclick=()=>{
   studio=!studio
-  maskTime=-Infinity
   get('mode').textContent=studio?'切换到实景':'切换到影棚'
 }
 function updateMask(person){
@@ -114,8 +116,7 @@ function updateMask(person){
 }
 
 function eraseHands(hands,[x,y,w,h]){
-  // The body mask is lower resolution than the hand landmarks. Cover
-  // moving fingers between segmentation frames using the current image.
+  // The pose mask can omit fine details like fingertips.
   ctx.lineCap=ctx.lineJoin='round'
   for(const points of hands.landmarks){
     const distance=(a,b)=>Math.hypot((points[a].x-points[b].x)*w,(points[a].y-points[b].y)*h)
@@ -136,15 +137,90 @@ function eraseHands(hands,[x,y,w,h]){
   }
 }
 
-function drawBackground(box,hands){
+function drawBackground(box,hands,person){
   ctx.clearRect(0,0,background.width,background.height)
-  if(studio)return
+  if(studio||!person)return
+  updateMask(person)
   ctx.drawImage(frame,...box)
-  if(!hands)return
   ctx.globalCompositeOperation='destination-out'
-  if(Number.isFinite(maskTime))ctx.drawImage(mask,...box)
+  ctx.drawImage(mask,...box)
   eraseHands(hands,box)
   ctx.globalCompositeOperation='source-over'
+}
+const faceLines=[...HolisticLandmarker.FACE_LANDMARKS_CONTOURS,
+  ...HolisticLandmarker.FACE_LANDMARKS_LEFT_IRIS,...HolisticLandmarker.FACE_LANDMARKS_RIGHT_IRIS]
+const bodyPoints=new Set([11,12,13,14,15,16,23,24])
+const facePoints=new Set([1,10,33,61,152,263,291,468,473])
+const bodyLines=HolisticLandmarker.POSE_CONNECTIONS.filter(({start,end})=>bodyPoints.has(start)&&bodyPoints.has(end))
+function drawPoints([x,y,w,h],result,pose,hands){
+  // Draw this exact input frame, not the video element which may have advanced.
+  pen.clearRect(0,0,overlay.width,overlay.height)
+  pen.globalAlpha=.8
+  pen.drawImage(frame,x,y,w,h)
+  pen.globalAlpha=1
+  pen.lineCap=pen.lineJoin='round'
+  const unit=overlay.height/Math.max(1,overlay.clientHeight)
+  function trace(list,lines,color,width,radius,selected){
+    if(!list?.length)return
+    const visible=p=>p&&(list!==pose||(p.visibility??1)>.4)
+    pen.beginPath()
+    for(const {start,end} of lines){
+      const a=list[start],b=list[end]
+      if(!visible(a)||!visible(b))continue
+      pen.moveTo(x+a.x*w,y+a.y*h)
+      pen.lineTo(x+b.x*w,y+b.y*h)
+    }
+    pen.strokeStyle='#10101caa'
+    pen.lineWidth=(width+2)*unit
+    pen.stroke()
+    pen.strokeStyle=color
+    pen.lineWidth=width*unit
+    pen.stroke()
+    pen.beginPath()
+    for(let i=0;i<list.length;i++){
+      const p=list[i]
+      if(!visible(p)||(selected&&!selected.has(i)))continue
+      pen.moveTo(x+p.x*w+radius*unit,y+p.y*h)
+      pen.arc(x+p.x*w,y+p.y*h,radius*unit,0,2*Math.PI)
+    }
+    pen.strokeStyle='#161328'
+    pen.lineWidth=unit
+    pen.stroke()
+    pen.fillStyle=color
+    pen.fill()
+  }
+  trace(pose,bodyLines,'#dcff80',3,4.5,bodyPoints)
+  trace(result.faceLandmarks[0],faceLines,'#fff',1,1.6,facePoints)
+  hands.landmarks.forEach((hand,i)=>trace(hand,HolisticLandmarker.HAND_CONNECTIONS,
+    hands.sides[i]==='L'?'#5dfaff':'#ff98c4',1.8,2.6))
+  const scores=Object.fromEntries((result.faceBlendshapes?.[0]?.categories??[]).map(c=>[c.categoryName,c.score]))
+  const percent=(a,b=a)=>Math.round((scores[a]+scores[b])*50)+'%'
+  expressions.textContent=Number.isFinite(scores.jawOpen)?
+    '眨眼 '+percent('eyeBlinkLeft','eyeBlinkRight')+'    张嘴 '+percent('jawOpen')+'    微笑 '+percent('mouthSmileLeft','mouthSmileRight'):'请正对镜头，让脸和双肩入镜'
+}
+function renderFrame(result,ratio,crop,box,now){
+  const pose=result.poseLandmarks[0],face=result.faceLandmarks[0]
+  const hands={landmarks:[],worldLandmarks:[],sides:[]}
+  // Anatomical right is negative X in the camera, named L on this rig.
+  // CSS mirrors the entire composite once for the selfie view.
+  for(const [name,side] of [['right','L'],['left','R']]){
+    const hand=result[name+'HandLandmarks']?.[0]
+    if(hand?.length!==21)continue
+    hands.landmarks.push(hand)
+    hands.worldLandmarks.push(result[name+'HandWorldLandmarks']?.[0])
+    hands.sides.push(side)
+  }
+  if(!overlay.hidden)drawPoints(box,result,pose,hands)
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0])
+  get('photo').disabled=!rendered
+  if(rendered){
+    drawBackground(box,hands,result.poseSegmentationMasks?.[0])
+  }else{
+    ctx.clearRect(0,0,background.width,background.height)
+  }
+  const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
+  const label=(face?.length?(body?'脸和双肩':'请露出双肩'):'请对准面部')+' · '+['未见手','单手','双手'][hands.landmarks.length]
+  if(status.textContent!==label)status.textContent=label
 }
 function tick(){
   if(!live)return
@@ -158,42 +234,14 @@ function tick(){
     if(frame.width!==width||frame.height!==height){
       frame.width=width
       frame.height=height
-      faceTime=poseTime=maskTime=-Infinity
-      lastFace=lastBody=null
+      rig.clear()
     }
     input.drawImage(video,0,0,frame.width,frame.height)
     const crop=Math.max(1,background.width/background.height/ratio)
     const w=background.height*crop*ratio,h=background.height*crop
     const box=[(background.width-w)/2,(background.height-h)/2,w,h]
-    const [face,pose,hand,segment]=trackers
-    if(!lastFace||now-faceTime>=48){
-      const result=face.detectForVideo(frame,now)
-      if(result.faceLandmarks.length){
-        lastFace=result
-        faceTime=now
-      }
-    }
-    if(!lastFace||now-faceTime>180){
-      lastFace=lastBody=null
-      poseTime=maskTime=-Infinity
-      rig.clear()
-      drawBackground(box)
-      status.textContent='请对准面部'
-      return
-    }
-    const hands=hand.detectForVideo(frame,now)
-    // Run one of the two slower graphs per frame, favoring changes in
-    // shoulder position. The hand detector receives every camera frame.
-    if(now-poseTime>=100&&(studio||now-maskTime<110||poseTime<=maskTime)){
-      lastBody=pose.detectForVideo(frame,now).landmarks[0]
-      poseTime=now
-    }else if(!studio&&now-maskTime>=100){
-      segment.segmentForVideo(frame,now,r=>updateMask(r.confidenceMasks[0]))
-      maskTime=now
-    }
-    rig.update(lastFace,lastBody,hands,ratio,crop,now)
-    drawBackground(box,hands)
-    status.textContent=hands.landmarks.length?'已跟踪 · '+hands.landmarks.length+' 只手':lastBody?'已跟踪上半身':'请露出双肩'
+    // Holistic masks are valid only inside the synchronous callback.
+    tracker.detectForVideo(frame,now,result=>renderFrame(result,ratio,crop,box,now))
   }catch(error){fail(error)}
 }
 get('photo').onclick=()=>{

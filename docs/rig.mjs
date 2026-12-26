@@ -4,10 +4,26 @@ const Q=()=>new T.Quaternion()
 const delta=(a,b)=>b.clone().sub(a)
 const middle=(a,b)=>a.clone().lerp(b,.5)
 const clamp=T.MathUtils.clamp
+const deadZone=(v,t)=>Math.sign(v)*Math.max(0,Math.abs(v)-t)
+const finite=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)
+const metric=p=>finite(p)&&Number.isFinite(p.z)
+const cameraPoint=p=>V(p.x,-p.y,-p.z)
 const aim=(a,b)=>Q().setFromUnitVectors(a.clone().normalize(),b.clone().normalize())
 function basis(up,right){
   const y=up.clone().normalize(),z=right.clone().cross(y).normalize()
   return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(y.clone().cross(z),y,z))
+}
+function faceRotation(face,points,point,across){
+  const matrix=face.facialTransformationMatrixes?.[0]?.data
+  if(matrix?.length===16)return Q().setFromRotationMatrix(new T.Matrix4().extractRotation(new T.Matrix4().fromArray(matrix)))
+  // Holistic gives a face mesh without a pose matrix. Use two independent
+  // horizontal baselines and the nearly vertical chin-to-forehead axis.
+  const eyes=delta(point(points[33]),point(points[263]))
+  const right=across.clone().normalize().add(eyes.normalize())
+  if(!finite(points[152])||!finite(points[10]))return Q()
+  const up=delta(point(points[152]),point(points[10]))
+  if(up.lengthSq()<1e-8||right.clone().cross(up).lengthSq()<1e-8)return Q()
+  return basis(up,right)
 }
 async function loadModel(data,scene){
   const view=new DataView(data), decoder=new TextDecoder()
@@ -76,7 +92,11 @@ async function loadModel(data,scene){
     scene.add(mesh)
     const channels=int()
     for(let j=0;j<channels;j++){
-      const key=string(),len=int(),ids=new Uint16Array(len),values=new Float32Array(len*3)
+      // The asset labels negative X as Left. Before the CSS mirror that
+      // is the person's anatomical right, including unilateral blinks.
+      const key=string().replace(/(Left|Right)$/,s=>s==='Left'?'Right':'Left')
+      // A vertex id fits in 16 bits, but its xyz offset may exceed 65535.
+      const len=int(),ids=new Uint32Array(len),values=new Float32Array(len*3)
       for(let k=0;k<len;k++){
         ids[k]=short()*3
         for(let a=0;a<3;a++)values[k*3+a]=float()
@@ -85,11 +105,12 @@ async function loadModel(data,scene){
     }
     if(channels){
       const original=positions.slice()
-      mesh.onBeforeRender=()=>{
-        if(!mesh.userData.expression)return
+      // Update positions before Three.js uploads the geometry for this frame.
+      root.userData.setExpression=(expression,reset=false)=>{
         positions.set(original)
         for(const [key,s] of Object.entries(shapes)){
-          s.weight+=(clamp(mesh.userData.expression[key]||0,0,1)-s.weight)*.58
+          const rate=reset?1:key.startsWith('eyeBlink') ? .85 : .62
+          s.weight+=(clamp(expression[key]||0,0,1)-s.weight)*rate
           if(s.weight<.002)continue
           for(let j=0;j<s.ids.length;j++){
             const k=s.ids[j]
@@ -97,9 +118,7 @@ async function loadModel(data,scene){
           }
         }
         pos.needsUpdate=true
-        mesh.userData.expression=null
       }
-      root.userData.body=mesh
     }
   }
   if(offset!==data.byteLength)throw Error('角色数据长度异常')
@@ -142,15 +161,30 @@ export async function createRig(canvas){
 
   // Keep the original bone offsets. The elbow lies on the circle where
   // the upper arm and forearm can both reach the target wrist.
-  function solveArm(side,elbow,wrist){
+  function solveArm(side,elbow,wrist,measuredElbow){
     const upper='upper_arm.'+side,lower='forearm.'+side,palm='hand.'+side
     const shoulder=bones[upper].getWorldPosition(V())
     const u=delta(rest[upper],rest[lower]),v=delta(rest[lower],rest[palm])
     const a=u.length()*scale,b=v.length()*scale
-    // Preserve screen coordinates first. Depth inferred by the pose
-    // detector is only a hint, especially when the hand fills the frame.
+    if(measuredElbow){
+      // Each projected bone admits two depth signs. Prefer the solution
+      // closest to the pose estimate to keep the elbow on the traced arm.
+      const upperZ=Math.sqrt(Math.max(0,a*a-(elbow.x-shoulder.x)**2-(elbow.y-shoulder.y)**2))
+      const lowerZ=Math.sqrt(Math.max(0,b*b-(wrist.x-elbow.x)**2-(wrist.y-elbow.y)**2))
+      const tolerance=(.3*scale)**2
+      let best=tolerance,ez=0,wz=0
+      for(const e of [upperZ,-upperZ])for(const w of [e+lowerZ,e-lowerZ]){
+        if(w<=0)continue
+        const score=(e+shoulder.z-elbow.z)**2+(w+shoulder.z-wrist.z)**2
+        if(score<best){best=score;ez=e;wz=w}
+      }
+      const weight=.9*(1-best/tolerance)
+      elbow.z=T.MathUtils.lerp(elbow.z,shoulder.z+ez,weight)
+      wrist.z=T.MathUtils.lerp(wrist.z,shoulder.z+wz,weight)
+    }
+    // Preserve screen coordinates first when either segment is out of reach.
     const reach=delta(shoulder,wrist)
-    const maxReach=.995*(a+b),minReach=.29*scale
+    const maxReach=.995*(a+b),minReach=.18*scale
     const xy=Math.hypot(reach.x,reach.y)
     if(xy>maxReach){
       reach.x*=maxReach/xy
@@ -178,16 +212,26 @@ export async function createRig(canvas){
 
   function trackPalm(side,hand,state,rate){
     const palm=bones['hand.'+side],frame=palmFrames[side]
-    const h=hand?.world?.map(p=>V(p.x,-p.y,-p.z))
-    const forward=h&&delta(h[0],h[9]),across=h&&delta(h[17],h[5])
-    if(!h||forward.lengthSq()<1e-6||across.clone().cross(forward).lengthSq()<1e-9){
+    // Measure relative to the wrist. Holistic anchors its hand world points
+    // to the pose wrist, while the image stream uses wrist-relative depth.
+    const usable=h=>h?.length===21&&delta(h[17],h[5]).cross(delta(h[0],h[9])).lengthSq()>1e-10
+    let h=hand?.world?.length===21&&hand.world.every(metric)?hand.world.map(cameraPoint):null
+    const screen=hand?.screen
+    if(!usable(h))h=screen
+    else if(usable(screen)){
+      const k=h[0].distanceTo(h[9])/screen[0].distanceTo(screen[9])
+      // The world estimate can foreshorten an open hand. Prefer the camera
+      // projection for the palm and keep 3D detail for curled fingers.
+      const origin=h[0]
+      h=h.map((p,i)=>delta(screen[0],screen[i]).multiplyScalar(k).lerp(delta(origin,p),.35))
+    }
+    if(!usable(h)){
       state.rotation=null
       palm.scale.lerp(V(1,1,1),.35)
       return null
     }
-    const observed=basis(forward,across)
+    const observed=basis(delta(h[0],h[9]),delta(h[17],h[5]))
     const rotation=observed.clone().multiply(frame.clone().invert())
-    const screen=hand.screen
     const wrist=hand.wrist.clone()
     let size=1
     if(screen.length>=21){
@@ -231,7 +275,7 @@ export async function createRig(canvas){
       const direction=segments[0].normalize()
       const base=delta(rest[name(1)],rest[name(2)]).normalize()
       const swing=aim(base,direction.clone().applyQuaternion(frame))
-      const limit=i===0 ? .65 : .78
+      const limit=i===0 ? .75 : 1.05
       bones[name(1)].quaternion.slerp(Q().rotateTowards(swing,limit),first?1:.65)
       for(let j=2;j<=3;j++){
         const a=segments[j-2],b=segments[j-1]
@@ -240,8 +284,10 @@ export async function createRig(canvas){
           const turn=aim(a.clone().applyQuaternion(frame),b.clone().applyQuaternion(frame))
           rotation=Q().rotateTowards(turn,.65)
         }else{
-          const bend=Math.atan2(a.y*b.z-a.z*b.y,a.y*b.y+a.z*b.z)*(side==='L'?1:-1)
-          rotation=Q().setFromAxisAngle(flexAxis,clamp(bend,-.1,j===2?1.35:.82))
+          // A finger bends around its knuckle, even if seen edge-on. Use
+          // the 3D angle, with the bend direction set by the model hand.
+          const bend=deadZone(a.angleTo(b),.06)
+          rotation=Q().setFromAxisAngle(flexAxis,Math.min(bend,j===2?1.4:.95))
         }
         bones[name(j)].quaternion.slerp(rotation,first?1:.65)
       }
@@ -249,10 +295,17 @@ export async function createRig(canvas){
   }
 
   function assignHands(hands,point,wrists){
-    const candidates=hands.landmarks.map((points,i)=>({
-      wrist:point(points[0]),screen:points.map(point),world:hands.worldLandmarks[i],
-      side:hands.handedness?.[i]?.[0]?.categoryName
-    }))
+    const candidates=[]
+    for(const [i,points] of (hands?.landmarks??[]).entries()){
+      if(!points?.length||!points.every(finite))continue
+      candidates.push({
+        wrist:point(points[0]),screen:points.map(point),world:hands.worldLandmarks?.[i],
+        side:hands.handedness?.[i]?.[0]?.categoryName,modelSide:hands.sides?.[i]
+      })
+    }
+    // Holistic assigns each hand to its pose arm. Keep that identity
+    // through crossing wrists rather than associating by screen distance.
+    if(hands?.sides)return Object.fromEntries(candidates.filter(c=>sides.includes(c.modelSide)).map(c=>[c.modelSide,c]))
     const cost=(candidate,side)=>{
       const distance=p=>Math.hypot(p.x-candidate.wrist.x,p.y-candidate.wrist.y)/scale
       const previous=armState[side]?.hand?.wrist
@@ -291,34 +344,73 @@ export async function createRig(canvas){
     const elbow=shoulder.clone().add(V(-.09,-.17,.16).multiplyScalar(scale))
     solveArm('L',elbow,elbow.clone().add(V(.04,.17,.16).multiplyScalar(scale)))
     rotate('hand.L',Q().setFromAxisAngle(V(0,1,0),1.45).multiply(Q().setFromAxisAngle(V(0,0,1),-2.15)))
-    root.userData.body.userData.expression={mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18}
+    root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     renderer.render(scene,camera)
   }
-  function update(face,pose,hands,ratio,crop,now=performance.now()){
-    if(first)for(const side of sides)delete armState[side]
-    const point=p=>V((p.x-.5)*ratio*crop,(.5-p.y)*crop,-p.z*ratio*crop)
-    const landmarks=face.faceLandmarks[0]
-    const eyes=middle(point(landmarks[33]),point(landmarks[263]))
+  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld){
+    const landmarks=face?.faceLandmarks?.[0]
+    const hasFace=[33,263,234,454].every(i=>finite(landmarks?.[i]))
+    const visible=i=>finite(pose?.[i])&&(pose[i].visibility??1)>.4
+    // A hand across the face can interrupt the dense mesh while Holistic
+    // still sees both eyes and shoulders. Keep using the current body pose.
+    if(!hasFace&&![3,6,11,12].every(visible)){
+      first=true
+      renderer.clear()
+      return false
+    }
+    if(first){
+      leftIndex=12
+      for(const side of sides)delete armState[side]
+    }
+    const point=p=>V((p.x-.5)*ratio*crop,(.5-p.y)*crop,Number.isFinite(p.z)?-p.z*ratio*crop:0)
+    const eyes=hasFace?middle(point(landmarks[33]),point(landmarks[263])):middle(point(pose[6]),point(pose[3]))
     eyes.z=0
-    const left=point(landmarks[234]),right=point(landmarks[454])
-    const width=left.distanceTo(right)
+    const across=hasFace?delta(point(landmarks[234]),point(landmarks[454])):null
     // The model's L side is negative X before the final CSS mirror.
     // Preserve the mapping when shoulders disappear behind the hands.
-    const visible=i=>pose?.[i]?.visibility>.4&&Number.isFinite(pose[i].x)&&Number.isFinite(pose[i].y)
+    const world=i=>visible(i)&&metric(poseWorld?.[i])?cameraPoint(poseWorld[i]):null
     const shoulders=visible(11)&&visible(12)
     const span=shoulders?Math.abs(pose[11].x-pose[12].x)*ratio*crop:0
-    if(span>width*.5)leftIndex=pose[11].x<pose[12].x?11:12
+    const width=hasFace?across.length():span*.47
+    if(hands?.sides)leftIndex=12
+    else if(span>width*.5)leftIndex=pose[11].x<pose[12].x?11:12
     const l=shoulders?point(pose[leftIndex]):null,r=shoulders?point(pose[23-leftIndex]):null
     const faceScale=clamp(width/.16,.2,4)
-    const valid=shoulders&&span>width*.55&&Math.abs(l.y-r.y)<span*.85
-    const targetScale=valid?clamp(span/.34,faceScale*.83,faceScale*1.17):faceScale
+    const valid=shoulders&&span>width*.55&&r.x>l.x&&Math.abs(l.y-r.y)<span*.85
+    const wl=world(leftIndex),wr=world(23-leftIndex)
+    const worldAxis=wl&&wr&&wr.x-wl.x>.08?delta(wl,wr):null
+    let yaw=0,roll=0,pitch=0
+    if(valid){
+      // World shoulders supply depth without depending on camera crop.
+      // Give image roll priority and suppress small inferred asymmetries.
+      const axis=worldAxis||delta(l,r)
+      yaw=clamp(deadZone(Math.atan2(-axis.z,axis.x),.065),-.63,.63)
+      roll=T.MathUtils.lerp(Math.atan2(r.y-l.y,span),Math.atan2(axis.y,axis.x),.25)
+      const hipL=world(23),hipR=world(24)
+      const inFrame=i=>pose[i].x>=0&&pose[i].x<=1&&pose[i].y<=1&&pose[i].y>Math.max(pose[11].y,pose[12].y)
+      if(worldAxis&&hipL&&hipR&&inFrame(23)&&inFrame(24)){
+        const trunk=delta(middle(hipL,hipR),middle(wl,wr))
+        if(trunk.y>.2){
+          roll=T.MathUtils.lerp(roll,Math.atan2(-trunk.x,trunk.y),.3)
+          pitch=clamp(deadZone(Math.atan2(trunk.z,trunk.y),.1)*.6,-.24,.24)
+        }
+      }
+      roll=clamp(deadZone(roll,.04),-.34,.34)
+    }
+    let targetScale=faceScale
+    if(valid){
+      const shoulderScale=span/Math.cos(yaw)/Math.cos(roll)/rest['upper_arm.L'].distanceTo(rest['upper_arm.R'])
+      const height=eyes.y-(l.y+r.y)*.5
+      const heightScale=height/(rest.LeftEye.y-rest['upper_arm.L'].y)
+      // Fit both the width and the eye-to-shoulder span. A width-only
+      // fit puts the elbow and extended wrist too high on a long torso.
+      const size=heightScale>0?T.MathUtils.lerp(shoulderScale,clamp(heightScale,shoulderScale*.85,shoulderScale*1.2),.8):shoulderScale
+      targetScale=clamp(size,faceScale*.82,faceScale*1.25)
+    }
     scale=first?targetScale:T.MathUtils.lerp(scale,targetScale,.35)
     root.scale.setScalar(scale)
-    const roll=valid?clamp(Math.atan2(r.y-l.y,span),-.35,.35):0
-    const yaw=valid?clamp(Math.atan2(l.z-r.z,span),-.55,.55):0
-    rotate('Chest',Q().setFromEuler(new T.Euler(0,yaw,roll,'ZXY')),.32)
-    const matrix=face.facialTransformationMatrixes[0]
-    const rotation=matrix?Q().setFromRotationMatrix(new T.Matrix4().extractRotation(new T.Matrix4().fromArray(matrix.data))):basis(delta(point(landmarks[152]),point(landmarks[10])),delta(left,right))
+    rotate('Chest',Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),.32)
+    const rotation=hasFace?faceRotation(face,landmarks,point,across):bones.Chest.getWorldQuaternion(Q())
     const angles=new T.Euler().setFromQuaternion(rotation,'YXZ')
     angles.x=clamp(angles.x,-.56,.55)
     angles.y=clamp(angles.y,-1.1,1.1)
@@ -329,19 +421,23 @@ export async function createRig(canvas){
     const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
     root.position.addScaledVector(delta(anchor,eyes),first?1:.72)
     const expression={}
-    for(const {categoryName,score} of face.faceBlendshapes[0].categories){
+    for(const {categoryName,score} of face?.faceBlendshapes?.[0]?.categories??[]){
       const key=categoryName.replace('browOuter','browOutter')
-      if(shapes[key])expression[key]=score*(key.startsWith('eyeBlink')?1.35:key==='jawOpen'?1.25:1)
+      if(shapes[key])expression[key]=key.startsWith('eyeBlink')?(score-.16)/.62:key==='jawOpen'?score*1.25:score
     }
-    root.userData.body.userData.expression=expression
-    const zOrigin=valid?(l.z+r.z)*.5:0
-    const jointPoint=i=>{
+    root.userData.setExpression(expression,first)
+    const jointPoint=(i,shoulder)=>{
       if(!visible(i))return null
       const p=point(pose[i])
-      p.z=clamp(p.z-zOrigin,-.24*scale,.44*scale)
+      const origin=world(shoulder),joint=world(i)
+      // Use image xy for alignment. Only the relative depth comes from
+      // metric pose landmarks, converted to the rig's shoulder scale.
+      const depth=origin&&joint?(joint.z-origin.z)*(worldAxis?clamp(.334/worldAxis.length(),.65,1.25):1)
+        :visible(shoulder)?(p.z-point(pose[shoulder]).z)/scale:0
+      p.z=clamp(depth,-.24,.44)*scale
       return p
     }
-    const wrists={L:jointPoint(leftIndex+4),R:jointPoint(27-leftIndex)}
+    const wrists={L:jointPoint(leftIndex+4,leftIndex),R:jointPoint(27-leftIndex,23-leftIndex)}
     const assigned=assignHands(hands,point,wrists)
     for(const side of sides){
       const index=side==='L'?leftIndex:23-leftIndex
@@ -357,7 +453,8 @@ export async function createRig(canvas){
       state.last=now
       const rate=first||!state.wrist?1:1-Math.exp(-Math.max(1,dt)/16)
       const tracked=trackPalm(side,hand,state,rate)
-      const measuredElbow=jointPoint(index+2)
+      const measuredElbow=jointPoint(index+2,index)
+      if(measuredElbow)measuredElbow.z+=base.z
       const elbow=measuredElbow||base.clone().add(V(.16*sign,-.22,.08).multiplyScalar(scale))
       const wrist=tracked?.wrist||hand?.wrist.clone()||wrists[side]||elbow.clone().add(V(-.03*sign,-.22,.05).multiplyScalar(scale))
       if(hand){
@@ -365,21 +462,20 @@ export async function createRig(canvas){
         const poseWrist=wrists[side]
         const matched=poseWrist&&Math.hypot(poseWrist.x-wrist.x,poseWrist.y-wrist.y)<.15*scale
         const depth=matched?poseWrist.z:.18*scale
-        wrist.z=base.z+clamp(depth,.11*scale,.29*scale)
-        if(wrist.y>base.y-.12*scale)elbow.y=Math.min(elbow.y,base.y-.12*scale)
-        elbow.z=base.z+clamp(elbow.z-base.z,-.08*scale,.1*scale)
-      }
+        wrist.z=base.z+clamp(depth,.08*scale,.42*scale)
+      }else if(wrists[side])wrist.z+=base.z
       const target=delta(base,wrist).divideScalar(scale)
       const guide=delta(base,elbow).divideScalar(scale)
       state.wrist??=target.clone()
       state.elbow??=guide.clone()
       state.wrist.lerp(target,hand?rate:.45)
       state.elbow.lerp(guide,.6)
-      solveArm(side,base.clone().addScaledVector(state.elbow,scale),base.clone().addScaledVector(state.wrist,scale))
+      solveArm(side,base.clone().addScaledVector(state.elbow,scale),base.clone().addScaledVector(state.wrist,scale),measuredElbow)
       animateHand(side,tracked,state)
     }
     first=false
     renderer.render(scene,camera)
+    return true
   }
   resize()
   return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes}
