@@ -71,7 +71,7 @@ try{
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
  if(published)page.setDefaultTimeout(120000)
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=11':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=12':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -250,7 +250,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=11')
+   const {createRig}=await import('./rig.mjs?v=12')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -293,6 +293,80 @@ try{
    // The upper-body fixture has no leg landmarks.
    for(let i=25;i<=32;i++)pose[i].visibility=0
    turn(-.35,.88,0)
+   window.testShoulders=async()=>{
+     const {createTrackingFilter}=await import('./tracking.mjs?v=6')
+     const sides=['L','R']
+     const joints=sides.flatMap(s=>['shoulder.','upper_arm.','forearm.'].map(n=>bones[n+s]))
+     // RounderWinterpaw.fbx.meta Humanoid reference. Local rotations differ
+     // from the bind pose, but the hierarchy and segment lengths must match.
+     for(const side of sides){
+       let parent=bones.Chest
+       for(const [name,length] of [['shoulder',.210073],['upper_arm',.080445],['forearm',.27129],['hand',.229587]]){
+         const b=bones[name+'.'+side]
+         if(b.parent!==parent||Math.abs(b.position.length()-length)>1e-5)throw Error('Humanoid chain '+b.name)
+         parent=b
+       }
+     }
+     const values=[]
+     for(const dt of [40,100])for(const arms of [false,true]){
+       clear()
+       const filter=createTrackingFilter()
+       let prev,neutral,frame=0,maxStep=0,maxLocal=0,maxHipLeak=0,maxScale=0,maxHip=0
+       function sample(yaw,noise=0,hipYaw=yaw,lost=false,enabled=arms){
+         const time=frame++*dt
+         const raw=pose.map(q=>({...q})),metric=world.map(q=>({...q}))
+         for(const [j,index] of [12,11].entries()){
+           const sign=j?1:-1
+           const x=.167*sign*Math.cos(yaw),z=.167*sign*Math.sin(yaw)
+           raw[index]=p(x+noise*sign*.003,.522+noise*sign*.008,z)
+           metric[index]={x,y:noise*sign*.008,z:z+noise*sign*.012}
+           if(lost&&j===0)raw[index].visibility=.08
+           raw[index+12]=p(.11*sign,.922)
+           metric[index+12]={x:.11*sign*Math.cos(hipYaw),y:.4,z:.11*sign*Math.sin(hipYaw)}
+           raw[index+2]=p(x+sign*.08,.78,-.04)
+           raw[index+4]=p(x+sign*.06,.97,-.16)
+         }
+         const {pose:measured,hands}=filter({...face,poseLandmarks:[raw],poseWorldLandmarks:[metric]},ratio,time,enabled,false)
+         update(face,measured,hands,ratio,1,time,metric,false,enabled)
+         const current=sides.map(s=>pos('upper_arm.'+s).setZ(0))
+         if(prev)for(let i=0;i<2;i++)maxStep=Math.max(maxStep,current[i].distanceTo(prev[i])*innerHeight)
+         prev=current
+         neutral??=joints.map(b=>b.quaternion.clone())
+         for(const [i,b] of joints.entries())if(!arms||i%3===0)maxLocal=Math.max(maxLocal,b.quaternion.angleTo(neutral[i]))
+         return angles().y
+       }
+       sample(0)
+       const startScale=bones.Hips.parent.scale.x
+       for(let i=0;i<12;i++){
+         const sign=i%2?1:-1
+         const y=sample(0,i<4?0:sign,sign*1.05,i===7)
+         if(i<4)maxHipLeak=Math.max(maxHipLeak,Math.abs(y))
+         maxHip=Math.max(maxHip,bones.Hips.quaternion.angleTo(new Quaternion()))
+         maxScale=Math.max(maxScale,Math.abs(bones.Hips.parent.scale.x/startScale-1))
+       }
+       sample(-.95) // one bad frame followed by a normal measurement
+       sample(0)
+       const jitter=maxStep
+       let turn
+       for(let i=1;i<=8;i++)turn=sample(i*.11)
+       const held=sample(.88,0,.88,true)
+       const stats={dt,arms,jitter,maxHipLeak,maxLocal,maxScale,maxHip,turn,held}
+       console.log('Shoulder sequence',JSON.stringify(stats))
+       values.push(stats)
+       if(!arms){
+         // Change modes without clearing the rig. A previously tracked arm
+         // must return to the same chest-relative pose after tracking stops.
+         for(let i=0;i<3;i++)sample(.88,0,.88,false,true)
+         if(joints[1].quaternion.angleTo(neutral[1])<.2)throw Error('Tracking did not resume')
+         for(let i=0;i<Math.ceil(600/dt);i++)sample(.88)
+         if(joints.some((b,i)=>b.quaternion.angleTo(neutral[i])>.002||Math.abs(b.scale.x-1)>.001))throw Error('Arm state leaked across toggle')
+       }
+     }
+     for(const r of values){
+       if(r.jitter>4||r.maxHipLeak>.01||r.maxLocal>.001||r.maxScale>.025||r.maxHip>.1)throw Error('Shoulder instability '+JSON.stringify(r))
+       if(r.turn<.73||Math.abs(r.held-r.turn)>.04)throw Error('Slow turn or lost shoulder '+JSON.stringify(r))
+     }
+   }
    window.testArmPath=()=>{
      const sides=['L','R']
      const errors=[]
@@ -514,6 +588,8 @@ try{
    }
  })
  await page.screenshot({path:'torso-turn.png'})
+ await page.evaluate(()=>window.testShoulders())
+ await page.screenshot({path:'shoulder-turn.png'})
  await page.evaluate(()=>window.testArmPath())
  await page.screenshot({path:'arm-path.png'})
  const straight=await page.evaluate(()=>window.testWrist())

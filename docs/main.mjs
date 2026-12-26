@@ -1,4 +1,4 @@
-import {createRig} from './rig.mjs?v=11'
+import {createRig} from './rig.mjs?v=12'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -309,7 +309,7 @@ function drawPoints([x,y,w,h],result,pose,hands,rendered){
 function renderFrame(result,ratio,crop,box,now){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
-  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true')
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms)
   if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
   get('photo').disabled=!rendered
   drawBackground(box,result)

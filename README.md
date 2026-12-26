@@ -1,12 +1,14 @@
 # 兽镜 · Canine Mirror
 
-手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=11)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
+手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=12)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
 
 开启相机后，点左上角「切到后置」即可拍摄面前的人，再点「切到前置」恢复自拍。前置画面和照片使用镜像，后置保持原方向。切换镜头会保留关键点和影棚设置，清除之前的姿势和背景缓存。若目标镜头不可用，网页会尝试恢复原镜头。关闭相机后再次开启默认使用前置。
 
 ## 在手机上对照动作
 
 默认跟随身体转向、前倾后仰和侧倾。打开「锁定正面」可固定躯干朝向，头、表情和手臂仍可单独跟随。让肩膀和腰部同时入镜有助于估计俯仰角。髋部出画时会降低对推算角度的依赖。
+
+双肩和胸部作为整体跟随，锁骨保持模型的绑定姿势，单侧耸肩的幅度会减小。短暂丢失一侧肩点时，网页会保留近 0.24 秒的上身姿势。关闭「手臂和手」后，两臂会自然垂下，随身体转动，系统会清除之前的手腕和翻掌状态，停止推算肘腕位置。
 
 手朝镜头伸出时，网页会结合肩、肘、腕的相对深度和画面中手掌的大小估算前伸幅度。请尽量让整个手掌入镜。单目相机不能直接测距，手掌遮住脸、手腕出画或完全侧身时仍可能丢失跟踪。
 
@@ -35,6 +37,8 @@
 模型使用 Masculine Canine Revamped Mohawk Tail2 的 Body、Props、MohawkHair、Tail2 和 Underwear。全身网格、110 根骨骼、蒙皮和 566 个 BlendShapes 保存在 gzip 压缩的 `canine.bin` 中。体型和服装使用场景权重，动态表情使用 ARKit 和兼容的 VRC 通道。开发时可通过 `rig.setBlendShape('Tail2','Wide',0.5)` 调整形变。纹身用原材质的红通道遮罩和金色 MatCap 贴图在 Three.js 中渲染。
 
 在原项目的 CanineMirror 目录中，用 Blender 5.2 运行 `blender -b --factory-startup --python export-avatar.py` 导出 FBX 和场景权重。用安装 Pillow 的 Python 执行 `python export-textures.py` 生成新增贴图。最后运行 `npm run build` 更新发布目录。
+
+肩臂骨架已对照 Unity 项目里 Mohawk Tail2 预制体引用的 `RounderWinterpaw.fbx.meta`。两侧均为 `Chest → shoulder → upper_arm → forearm → hand`，锁骨、大臂、小臂分别约长 8.04、27.13、22.96 厘米。网页按 FBX 绑定姿势换算旋转，参考 Humanoid 的 `armStretch: 0.05` 将大臂额外伸长限制在 5%。姿态解算由网页实现。测试会检查骨骼层级和长度，并以每秒 10、25 帧模拟肩点抖动、髋部误判、遮挡和连续转身。
 
 跟踪参考 [Google 的 Holistic 网页示例](https://github.com/google-ai-edge/mediapipe-samples-web/blob/main/src/workers/holistic-landmarker.worker.ts)，每个处理帧只运行一次 Holistic。骨骼映射参考 [Kalidokit 的手指解算](https://github.com/yeemachine/kalidokit/blob/main/src/HandSolver/index.ts)、[手臂解算](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcArms.ts)和[头部姿态](https://github.com/yeemachine/kalidokit/blob/main/src/FaceSolver/calcHead.ts)，结合兽设的骨长、掌心朝向和前置镜像坐标单独适配。网页不依赖 Kalidokit 运行库。
 

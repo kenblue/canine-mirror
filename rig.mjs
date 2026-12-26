@@ -9,6 +9,56 @@ const finite=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)
 const metric=p=>finite(p)&&Number.isFinite(p.z)
 const cameraPoint=p=>V(p.x,-p.y,-p.z)
 const aim=(a,b)=>Q().setFromUnitVectors(a.clone().normalize(),b.clone().normalize())
+
+// Filter one rigid torso measurement in camera space. Filtering local bone
+// rotations separately used to pass hip jitter through both shoulders.
+function stabilizeTorso(state,measurement,now){
+  const {chest,pelvis,center,size}=measurement
+  if(!state||now-state.time>500){
+    return {...measurement,time:now,seen:center?now:-Infinity,weight:center?1:0}
+  }
+  const dt=clamp(now-state.time,8,110)
+  state.time=now
+  if(!center){
+    state.pending=null
+    state.hipPending=null
+    if(now-state.seen<240)return state
+  }
+  const rotation=state.chest.angleTo(chest)
+  const zoom=Math.abs(Math.log(size/state.size))
+  const shift=center&&state.center?center.distanceTo(state.center)/state.size:0
+  // A large change needs a second sample in the same direction. Alternating
+  // outliers must not confirm one another, even at a low camera frame rate.
+  if(center&&state.weight>0&&(rotation>.26||zoom>.16||shift>.09)){
+    const last=state.pending
+    if(!last||last.chest.angleTo(chest)>Math.max(.2,rotation*.75)||
+       Math.abs(Math.log(last.size/size))>Math.max(.12,zoom*.75)||
+       last.center.distanceTo(center)/state.size>Math.max(.07,shift*.75)){
+      state.pending=measurement
+      return state
+    }
+  }
+  state.pending=null
+  if(center)state.seen=now
+  const gain=(change,low,high)=>1-Math.exp(-dt/T.MathUtils.lerp(145,22,T.MathUtils.smoothstep(change,low,high)))
+  const fade=1-Math.exp(-dt/180)
+  state.weight=T.MathUtils.lerp(state.weight,center?1:0,fade)
+  state.chest.slerp(chest,center?gain(rotation,.045,.16):fade)
+  const hipTurn=state.pelvis.angleTo(pelvis)
+  if(center&&hipTurn>.32&&(!state.hipPending||state.hipPending.angleTo(pelvis)>hipTurn*.75)){
+    state.hipPending=pelvis
+  }else{
+    state.hipPending=null
+    state.pelvis.slerp(pelvis,center?gain(hipTurn,.06,.24):fade)
+  }
+  state.size=T.MathUtils.lerp(state.size,size,center?gain(zoom,.025,.12):fade)
+  if(center){
+    if(state.center)state.center.lerp(center,gain(shift,.006,.045))
+    else state.center=center
+  }
+  return state
+}
+
 function basis(up,right){
   const y=up.clone().normalize(),z=right.clone().cross(y).normalize()
   return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(y.clone().cross(z),y,z))
@@ -299,10 +349,30 @@ export async function createRig(canvas){
   const fingers=['thumb','f_index','f_middle','f_ring','f_pinky']
   const palmFrames={}
   const armState={}
+  let torso
+  const restingArms={}
   const joint=(side,finger,j)=>finger+'.0'+j+'.'+side
   for(const side of sides){
     const base=f=>rest[joint(side,f,1)]
     palmFrames[side]=basis(delta(rest['hand.'+side],base('f_middle')),delta(base('f_pinky'),base('f_index')))
+    // The FBX bind pose is A-shaped. Use its bone directions, not the
+    // absolute quaternions from Unity's horizontal Humanoid reference.
+    const sign=side==='L'?-1:1
+    const upper=aim(bones['forearm.'+side].position,V(.115*sign,-.25,.01))
+    const lower=aim(bones['hand.'+side].position,V(-.004*sign,-.22,.075).applyQuaternion(upper.clone().invert()))
+    restingArms[side]={upper,lower}
+  }
+  function relaxArm(side,dt){
+    const rate=first?1:1-Math.exp(-dt/70)
+    const upper=bones['upper_arm.'+side],lower=bones['forearm.'+side],palm=bones['hand.'+side]
+    upper.quaternion.slerp(restingArms[side].upper,rate)
+    lower.quaternion.slerp(restingArms[side].lower,rate)
+    upper.scale.setScalar(T.MathUtils.lerp(upper.scale.x,1,rate))
+    lower.scale.setScalar(1/upper.scale.x)
+    palm.scale.setScalar(T.MathUtils.lerp(palm.scale.x,1,rate))
+    palm.quaternion.slerp(Q(),rate)
+    for(const f of fingers)for(let j=1;j<=3;j++)bones[joint(side,f,j)].quaternion.slerp(Q(),rate)
+    delete armState[side]
   }
 
   // Keep measured joints on the same screen path as the overlay. Each
@@ -315,7 +385,7 @@ export async function createRig(canvas){
     const desiredUpper=projectedLength(upper),desiredLower=projectedLength(lower)
     // Only the upper arm can absorb a small difference in proportions.
     // The forearm keeps its bind length, even when the hand is close.
-    const upperScale=clamp(desiredUpper/a,1,1.16)
+    const upperScale=clamp(desiredUpper/a,1,1.05)
     a*=upperScale
     const span=projectedLength(reach)
     if(span>a+b){
@@ -401,7 +471,8 @@ export async function createRig(canvas){
     bones[upper].scale.setScalar(upperScale)
     bones[lower].scale.setScalar(1/upperScale)
     bones[palm].scale.setScalar(state.palmSize??1)
-    const swing=aim(u,upperDir)
+    const frame=bones[upper].parent.getWorldQuaternion(Q())
+    const swing=aim(u.applyQuaternion(frame),upperDir).multiply(frame)
     rotate(upper,swing,1)
     const bendRotation=aim(v.applyQuaternion(swing),lowerDir).multiply(swing)
     rotate(lower,bendRotation,1)
@@ -648,7 +719,7 @@ export async function createRig(canvas){
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     render()
   }
-  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false){
+  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true){
     const landmarks=face?.faceLandmarks?.[0]
     const hasFace=[33,263,234,454].every(i=>finite(landmarks?.[i]))
     const visible=i=>finite(pose?.[i])&&(pose[i].visibility??1)>.4
@@ -660,6 +731,7 @@ export async function createRig(canvas){
       return false
     }
     if(first){
+      torso=null
       leftIndex=12
       for(const side of sides)delete armState[side]
     }
@@ -672,7 +744,7 @@ export async function createRig(canvas){
     // Preserve the mapping when shoulders disappear behind the hands.
     const world=i=>visible(i)&&metric(poseWorld?.[i])?cameraPoint(poseWorld[i]):null
     const screen=i=>visible(i)&&pose[i].x>=0&&pose[i].x<=1&&pose[i].y>=0&&pose[i].y<=1?point(pose[i]):null
-    const shoulders=[11,12].every(i=>finite(pose?.[i])&&(pose[i].visibility??1)>.22)
+    const shoulders=[11,12].every(visible)
     const span=shoulders?Math.abs(pose[11].x-pose[12].x)*ratio*crop:0
     const width=hasFace?across.length():span*.47
     if(hands?.sides)leftIndex=12
@@ -734,21 +806,20 @@ export async function createRig(canvas){
       const reference=clamp(torsoSize,targetScale*.76,targetScale*1.24)
       targetScale=T.MathUtils.lerp(reference,clamp(standingSize,reference*.92,reference*1.15),.65)
     }
-    const resizeRate=clamp(.2+Math.abs(targetScale-scale)/scale*2,.2,.75)
-    scale=first?targetScale:T.MathUtils.lerp(scale,targetScale,resizeRate)
-    root.scale.setScalar(scale)
     const hipAxis=world(23)&&world(24)?delta(world(24),world(23)):null
-    const hipYaw=hipAxis&&hipAxis.x>0?Math.atan2(-hipAxis.z,hipAxis.x):yaw
-    const pelvis=lockFront?Q():Q().setFromEuler(new T.Euler(0,clamp(hipYaw,-1.25,1.25),roll*.5,'ZXY'))
-    rotate('Hips',pelvis,lockFront?1:.38)
-    if(lockFront){
-      bones.Spine.quaternion.identity()
-      bones.Chest.quaternion.identity()
-    }else{
-      const body=Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY'))
-      rotate('Spine',Q().slerp(body,.46),.32)
-      rotate('Chest',body,.35)
-    }
+    const hipYaw=hipAxis&&hipAxis.x>0&&hipAxis.length()>.08?Math.atan2(-hipAxis.z,hipAxis.x):yaw
+    const frameTime=torso?clamp(now-torso.time,8,110):40
+    torso=stabilizeTorso(torso,{
+      chest:Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),
+      pelvis:Q().setFromEuler(new T.Euler(0,clamp(hipYaw,-1.25,1.25),roll*.5,'ZXY')),
+      center:valid?middle(l,r).setZ(0):null,size:targetScale
+    },now)
+    scale=torso.size
+    root.scale.setScalar(scale)
+    const body=lockFront?Q():torso.chest,pelvis=lockFront?Q():torso.pelvis
+    rotate('Hips',pelvis,1)
+    rotate('Spine',pelvis.clone().slerp(body,.46),1)
+    rotate('Chest',body,1)
     const rotation=hasFace?faceRotation(face,landmarks,point,across):bones.Chest.getWorldQuaternion(Q())
     const angles=new T.Euler().setFromQuaternion(rotation,'YXZ')
     angles.x=clamp(angles.x,-.56,.55)
@@ -756,13 +827,17 @@ export async function createRig(canvas){
     angles.z=clamp(angles.z,-.65,.65)
     const head=Q().setFromEuler(angles)
     rotate('Head',head,clamp(.32+head.angleTo(bones.Head.getWorldQuaternion(Q()))*1.6,.32,.85))
-    // Move the whole avatar to the detected eye line, preserving the
-    // relative positions of the neck and shoulder joints.
+    // Anchor the shoulder pair together. Turning the head should not
+    // drag the entire torso across the frame.
     const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
     const offset=delta(anchor,eyes)
     if(fullBody)offset.lerp(delta(bones.Hips.getWorldPosition(V()),hips),.28)
+    if(torso.center){
+      const shoulders=middle(bones['upper_arm.L'].getWorldPosition(V()),bones['upper_arm.R'].getWorldPosition(V()))
+      offset.lerp(delta(shoulders,torso.center),torso.weight*.78)
+    }
     offset.z=0
-    root.position.addScaledVector(offset,first?1:clamp(.32+offset.length()/scale*9,.32,.92))
+    root.position.addScaledVector(offset,first?1:clamp(.32+torso.weight*.68+offset.length()/scale*9,.32,1))
     const bodyRotation=bones.Hips.getWorldQuaternion(Q())
     trackLeg('L',24,screen,world,bodyRotation)
     trackLeg('R',23,screen,world,bodyRotation)
@@ -787,36 +862,32 @@ export async function createRig(canvas){
     }
     const wrists={L:jointPoint(leftIndex+4,leftIndex),R:jointPoint(27-leftIndex,23-leftIndex)}
     const torsoRotation=bones.Chest.getWorldQuaternion(Q())
-    const assigned=assignHands(hands,point,wrists)
+    const assigned=trackArms?assignHands(hands,point,wrists):{}
     for(const side of sides){
       const index=side==='L'?leftIndex:23-leftIndex
       const sign=side==='L'?-1:1
-      const shoulder=bones['shoulder.'+side]
-      const upper=bones['upper_arm.'+side]
-      const base=upper.getWorldPosition(V())
-      if(visible(index)){
-        // The dog's shoulder width differs from a person's. Let the
-        // clavicle absorb a small part of the remaining placement error.
-        const pivot=shoulder.getWorldPosition(V())
-        const aimPoint=point(pose[index])
-        aimPoint.z=base.z
-        const correction=aim(delta(pivot,base),delta(pivot,aimPoint))
-        const target=correction.multiply(shoulder.getWorldQuaternion(Q()))
-        const local=shoulder.parent.getWorldQuaternion(Q()).invert().multiply(target)
-        shoulder.quaternion.copy(Q().rotateTowards(local,.58))
-      }else shoulder.quaternion.slerp(Q(),first?1:.35)
-      upper.getWorldPosition(base)
+      // Chest -> shoulder -> upper_arm follows the FBX hierarchy. Never
+      // aim the short clavicles independently at the raw 2D detections.
+      if(!trackArms){
+        relaxArm(side,frameTime)
+        continue
+      }
+      const base=bones['upper_arm.'+side].getWorldPosition(V())
       const state=armState[side]??={}
       if(assigned[side]){
         state.hand=assigned[side]
         state.time=now
       }else if(hands?.sides||now-state.time>180)state.hand=null
       const hand=state.hand
+      const measuredElbow=jointPoint(index+2,index)
+      if(!hand&&!measuredElbow&&!wrists[side]){
+        relaxArm(side,frameTime)
+        continue
+      }
       const dt=now-(state.last??now)
       state.last=now
       const rate=first||!state.wrist?1:1-Math.exp(-Math.max(1,dt)/16)
       const tracked=trackPalm(side,hand,state,rate)
-      const measuredElbow=jointPoint(index+2,index)
       if(measuredElbow)measuredElbow.z+=base.z
       const elbow=measuredElbow||base.clone().add(V(.16*sign,-.22,.08).applyQuaternion(torsoRotation).multiplyScalar(scale))
       const wrist=tracked?.wrist||hand?.wrist.clone()||wrists[side]||elbow.clone().add(V(-.03*sign,-.22,.05).applyQuaternion(torsoRotation).multiplyScalar(scale))
