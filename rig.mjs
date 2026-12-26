@@ -69,6 +69,60 @@ function smoothChestNormals(geometry,bones){
   normal.needsUpdate=true
 }
 
+// Matrix skinning averages points on opposite sides of a turning elbow
+// through its centre. Sample a rotation arc instead. All samples share
+// the elbow pivot, and none are placed along the rigid forearm.
+function elbowSkin(bones,byName,rest,side){
+  const upper=byName['upper_arm.'+side],lower=byName['forearm.'+side]
+  const a=bones.indexOf(upper),b=bones.indexOf(lower)
+  const steps=8,arc=[a]
+  for(let i=1;i<steps;i++){
+    const sample=new T.Bone()
+    sample.position.copy(lower.position)
+    upper.add(sample)
+    arc.push(bones.length)
+    bones.push(sample)
+  }
+  arc.push(b)
+  const spine=bones.indexOf(byName.Spine)
+  const along=delta(rest[upper.name],rest['hand.'+side]).normalize()
+  return {
+    bind({position,skinIndex,skinWeight}){
+      const ids=skinIndex.array,weights=skinWeight.array
+      const point=V()
+      for(let i=0;i<position.count;i++){
+        const k=4*i
+        if((ids[k]!==a&&ids[k]!==b)||!weights[k+1]||weights[k+2])continue
+        // The FBX has one stray spine influence on each elbow.
+        if(ids[k]===a&&ids[k+1]===spine&&point.fromBufferAttribute(position,i).distanceTo(rest[lower.name])<.12){
+          weights[k]=1
+          weights[k+1]=0
+          continue
+        }
+        const other=ids[k]===a?b:a
+        if(ids[k+1]!==other)continue
+        // Even out abrupt weight changes within the 11 cm elbow band,
+        // including the tucked fur. Leave single-bone vertices untouched.
+        const distance=point.fromBufferAttribute(position,i).sub(rest[lower.name]).dot(along)
+        const w=ids[k]===b?weights[k]:weights[k+1]
+        const t=T.MathUtils.lerp(w,T.MathUtils.smoothstep(distance,-.055,.055),.65)*steps
+        const j=Math.min(Math.floor(t),steps-1)
+        ids[k]=arc[j]
+        ids[k+1]=arc[j+1]
+        weights[k]=1-(t-j)
+        weights[k+1]=t-j
+      }
+    },
+    update(){
+      for(let i=1;i<steps;i++){
+        const sample=bones[arc[i]]
+        sample.quaternion.identity().slerp(lower.quaternion,i/steps)
+        sample.scale.setScalar(T.MathUtils.lerp(1,lower.scale.x,i/steps))
+      }
+    }
+  }
+}
+
 async function loadModel(data,scene){
   const view=new DataView(data), decoder=new TextDecoder()
   if(decoder.decode(new Uint8Array(data,0,4))!=='CM07')throw Error('角色数据版本不匹配')
@@ -92,6 +146,7 @@ async function loadModel(data,scene){
     bones.push(b)
     byName[b.name]=b
   }
+  const elbows=['L','R'].map(side=>elbowSkin(bones,byName,rest,side))
   root.updateMatrixWorld(true)
   const skeleton=new T.Skeleton(bones),textures={},shapes={},morphs={}
   const shapeLayers={}
@@ -120,6 +175,7 @@ async function loadModel(data,scene){
     geo.setAttribute('uv',new T.BufferAttribute(uv,2))
     geo.setAttribute('skinIndex',new T.BufferAttribute(indices,4))
     geo.setAttribute('skinWeight',new T.BufferAttribute(weights,4))
+    if(name==='Body')for(const elbow of elbows)elbow.bind(geo.attributes)
     const materials=[],triangles=[],groups=int()
     for(let j=0;j<groups;j++){
       const id=string(),len=int()
@@ -206,7 +262,7 @@ async function loadModel(data,scene){
   }
   if(offset!==data.byteLength)throw Error('角色数据长度异常')
   await Promise.all(pending)
-  return {root,rest,bones:byName,shapes,morphs,shapeLayers}
+  return {root,rest,bones:byName,shapes,morphs,shapeLayers,elbows}
 }
 export async function createRig(canvas){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
@@ -220,7 +276,11 @@ export async function createRig(canvas){
   const response=await fetch('canine.bin?v=7')
   if(!response.ok)throw Error('角色下载失败')
   const data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const {root,rest,bones,shapes,morphs,shapeLayers}=await loadModel(data,scene)
+  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene)
+  function render(){
+    for(const elbow of elbows)elbow.update()
+    renderer.render(scene,camera)
+  }
   let aspect=1,scale=1,first=true,leftIndex=12
   function resize(){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -371,6 +431,12 @@ export async function createRig(canvas){
     // One rigid rotation for the entire forearm. The wrist keeps the
     // remaining bend through its world-space palm target.
     forearm.quaternion.multiply(Q().setFromAxisAngle(axis,state.twist))
+    // Let the humerus rotate around the shoulder-to-elbow axis too.
+    // Cancel that rotation in the child's local frame so neither the
+    // wrist target nor the rigid forearm's world rotation changes.
+    const share=Q().setFromAxisAngle(forearm.position.clone().normalize(),state.twist*.42)
+    forearm.parent.quaternion.multiply(share)
+    forearm.quaternion.premultiply(share.invert())
   }
 
   function trackPalm(side,hand,state,rate){
@@ -580,7 +646,7 @@ export async function createRig(canvas){
     const lowered=other.clone().add(V(.12,-.23,.04).multiplyScalar(scale))
     solveArm('R',lowered,lowered.clone().add(V(-.055,-.22,.06).multiplyScalar(scale)))
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
-    renderer.render(scene,camera)
+    render()
   }
   function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false){
     const landmarks=face?.faceLandmarks?.[0]
@@ -785,13 +851,13 @@ export async function createRig(canvas){
       animateHand(side,tracked,state)
     }
     first=false
-    renderer.render(scene,camera)
+    render()
     return true
   }
   resize()
   function setBlendShape(mesh,key,weight){
     shapeLayers[mesh].set(key,weight)
-    renderer.render(scene,camera)
+    render()
   }
   function projectedArm(side){
     return ['upper_arm.','forearm.','hand.'].map(prefix=>{

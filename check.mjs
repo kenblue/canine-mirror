@@ -70,7 +70,8 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=10':'https://127.0.0.1:8444/')
+ if(published)page.setDefaultTimeout(120000)
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=11':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -249,7 +250,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=10')
+   const {createRig}=await import('./rig.mjs?v=11')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -326,20 +327,23 @@ try{
      console.log('Arm projection shoulder, elbow, wrist in CSS px, max:',max.map(Math.round),'mean:',mean.map(Math.round))
      if(max[0]>4||max[1]>2||max[2]>2)throw Error('Arm path mismatch: '+max)
    }
-   window.testWrist=()=>{
+   window.testWrist=(bent=false)=>{
      const sides=['L','R']
      const wrists={}
      const body=bones.Hips.parent.parent.getObjectByName('Body')
      const {skinIndex,skinWeight}=body.geometry.attributes
      const rigidVertices={}
-     let maxDistortion=0
+     let maxDistortion=0,minRadius=1,maxRadius=1,maxElbowRoll=0,maxStep=0
      for(const side of sides){
        const index=side==='L'?12:11
        const x=side==='L'?-.167:.167
-       pose[index+2]=p(x,.524,-.27)
-       pose[index+4]=p(x,.522,-.54)
-       world[index+2]={x,y:0,z:-.27}
-       world[index+4]={x,y:0,z:-.54}
+       const sign=Math.sign(x)
+       const e=bent?[sign*.245,.755,-.11]:[x,.524,-.27]
+       const w=bent?[sign*.287,.57,-.24]:[x,.522,-.54]
+       pose[index+2]=p(...e)
+       pose[index+4]=p(...w)
+       world[index+2]={x:e[0],y:e[1]-.522,z:e[2]}
+       world[index+4]={x:w[0],y:w[1]-.522,z:w[2]}
      }
      turn(0,0,0)
      for(const side of sides){
@@ -362,7 +366,18 @@ try{
          }
          points.push(offset.clone().multiplyScalar(1.14))
        }
-       wrists[side]={axis,base,points,position:pos(palm.name)}
+       // Sample the actual elbow surface by rest position. Testing only
+       // vertices fully attached to the forearm misses joint collapse.
+       const pivot=new Vector3().setFromMatrixPosition(body.skeleton.boneInverses[boneIndex].clone().invert())
+       const along=palm.parent.position.clone().add(palm.position).normalize()
+       const elbow=[]
+       for(let i=0;i<skinIndex.count;i++){
+         const offset=new Vector3().fromBufferAttribute(body.geometry.attributes.position,i).sub(pivot)
+         const radius=offset.length()
+         if(radius>.04&&radius<.11&&Math.abs(offset.dot(along))<.025)elbow.push({i,radius})
+       }
+       if(elbow.length<80)throw Error('Missing elbow surface '+side)
+       wrists[side]={axis,base,points,position:pos(palm.name),elbow}
      }
      const hands={sides,landmarks:[],worldLandmarks:[]}
      const results=[]
@@ -388,7 +403,20 @@ try{
          // Compare the deformed skin in the moving bone's local space.
          // A rotating rigid piece has the same local surface at every angle.
          const forearm=palm.parent
+         // Measure only the rotation around the forearm. The elbow also
+         // swings in the upper arm's local frame when the humerus turns.
+         const q=forearm.quaternion
+         const axial=new Vector3(q.x,q.y,q.z).dot(axis)
+         maxElbowRoll=Math.max(maxElbowRoll,2*Math.atan2(Math.abs(axial),Math.abs(q.w)))
          const inverse=forearm.matrixWorld.clone().invert()
+         for(const sample of wrists[side].elbow){
+           const local=body.getVertexPosition(sample.i,new Vector3()).applyMatrix4(inverse)
+           const r=local.length()/sample.radius
+           minRadius=Math.min(minRadius,r)
+           maxRadius=Math.max(maxRadius,r)
+           if(sample.last)maxStep=Math.max(maxStep,sample.last.angleTo(local))
+           sample.last=local
+         }
          const samples=rigidVertices[side].map(i=>body.getVertexPosition(i,new Vector3()).applyMatrix4(inverse))
          const reference=wrists[side].reference??=samples
          for(const [i,point] of samples.entries())maxDistortion=Math.max(maxDistortion,point.distanceTo(reference[i]))
@@ -403,6 +431,10 @@ try{
      for(let i=16;i>=-16;i--)step(i*.17)
      console.log('Both palms rotated through ±156 degrees. Maximum wrist twist in degrees:',Math.max(...results)*180/Math.PI)
      console.log('Maximum forearm surface displacement in local coordinates:',maxDistortion)
+     console.log(bent?'Bent elbow':'Straight elbow','surface radius compared to rest:',minRadius,maxRadius)
+     console.log('Max elbow axial roll, max surface step (degrees):',maxElbowRoll*180/Math.PI,maxStep*180/Math.PI)
+     if(maxElbowRoll>1.95||maxStep>.32)throw Error('Elbow twist or sudden flip')
+     for(const side of sides)for(const sample of wrists[side].elbow)sample.last=null
      for(let i=0;i<12;i++)update(face,pose,empty,ratio,1,frame++*45,world)
      for(const side of sides){
        const rotation=bones['forearm.'+side].getWorldQuaternion(new Quaternion())
@@ -415,6 +447,8 @@ try{
        const rotation=bones['forearm.'+side].getWorldQuaternion(new Quaternion())
        if(rotation.angleTo(wrists[side].base)>.09)throw Error('Twist did not return to neutral')
      }
+     if(bent)for(let i=1;i<=16;i++)step(i*.17)
+     return [minRadius,maxRadius]
    }
    window.legModel=()=>{
      for(const i of [33,263,234,454,10,152])mesh[i]=p((mesh[i].x-.5)*ratio*.48,.145)
@@ -482,8 +516,11 @@ try{
  await page.screenshot({path:'torso-turn.png'})
  await page.evaluate(()=>window.testArmPath())
  await page.screenshot({path:'arm-path.png'})
- await page.evaluate(()=>window.testWrist())
+ const straight=await page.evaluate(()=>window.testWrist())
  await page.screenshot({path:'wrist-turn.png'})
+ const bent=await page.evaluate(()=>window.testWrist(true))
+ await page.screenshot({path:'elbow-turn.png'})
+ for(const [min,max] of [straight,bent])assert.ok(min>.975&&max<1.025,'Elbow radial distortion '+[min,max])
  await page.evaluate(()=>window.reachModel())
  await page.screenshot({path:'reach.png'})
  await page.evaluate(()=>window.legModel())
