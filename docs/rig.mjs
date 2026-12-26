@@ -25,9 +25,25 @@ function faceRotation(face,points,point,across){
   if(up.lengthSq()<1e-8||right.clone().cross(up).lengthSq()<1e-8)return Q()
   return basis(up,right)
 }
+function addTattoo(material,mask,matcap){
+  // Sample the original gold matcap in view space after skinning.
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.tattooMask={value:mask}
+    shader.uniforms.goldMatcap={value:matcap}
+    shader.fragmentShader='uniform sampler2D tattooMask;\nuniform sampler2D goldMatcap;\n'+
+      shader.fragmentShader.replace('#include <opaque_fragment>',`
+        float coverage = texture2D(tattooMask, vMapUv).r;
+        vec2 reflected = normal.xy * 0.48 + 0.5;
+        vec3 gold = texture2D(goldMatcap, reflected).rgb;
+        outgoingLight = mix(outgoingLight, gold * vec3(1.0, 0.96, 0.89), coverage);
+        #include <opaque_fragment>
+      `)
+  }
+}
 async function loadModel(data,scene){
   const view=new DataView(data), decoder=new TextDecoder()
-  let offset=0
+  if(decoder.decode(new Uint8Array(data,0,4))!=='CM07')throw Error('角色数据版本不匹配')
+  let offset=4
   const int=()=>{offset+=4;return view.getInt32(offset-4,true)}
   const float=()=>{offset+=4;return view.getFloat32(offset-4,true)}
   const short=()=>{offset+=2;return view.getUint16(offset-2,true)}
@@ -48,8 +64,18 @@ async function loadModel(data,scene){
     byName[b.name]=b
   }
   root.updateMatrixWorld(true)
-  const skeleton=new T.Skeleton(bones),textures={},shapes={}
+  const skeleton=new T.Skeleton(bones),textures={},shapes={},morphs={}
+  const shapeLayers={}
   const pending=[]
+  const loadTexture=(id,color=true)=>{
+    const texture=new T.Texture()
+    pending.push(new T.ImageLoader().loadAsync(id+'.jpg').then(image=>{
+      texture.image=image
+      texture.needsUpdate=true
+    }))
+    if(color)texture.colorSpace=T.SRGBColorSpace
+    return texture
+  }
   const count=int()
   for(let i=0;i<count;i++){
     const name=string(),size=int(),geo=new T.BufferGeometry()
@@ -69,21 +95,14 @@ async function loadModel(data,scene){
     for(let j=0;j<groups;j++){
       const id=string(),len=int()
       if(!len)continue
-      if(!textures[id]){
-        const texture=new T.Texture()
-        pending.push(new T.ImageLoader().loadAsync(id+'.jpg').then(image=>{
-          texture.image=image
-          texture.needsUpdate=true
-        }))
-        texture.colorSpace=T.SRGBColorSpace
-        textures[id]=texture
-      }
+      textures[id]??=loadTexture(id)
       geo.addGroup(triangles.length,len,materials.length)
-      materials.push(new T.MeshLambertMaterial({map:textures[id],side:name==='Body'?T.FrontSide:T.DoubleSide}))
+      const material=new T.MeshLambertMaterial({map:textures[id],side:name==='Body'?T.FrontSide:T.DoubleSide})
+      if(id==='BodyMaterial_Base_color')addTattoo(material,loadTexture('TattooMask',false),loadTexture('GoldMatcap'))
+      materials.push(material)
       for(let k=0;k<len;k++)triangles.push(short())
     }
     geo.setIndex(triangles)
-    geo.computeVertexNormals()
     const mesh=new T.SkinnedMesh(geo,materials)
     mesh.name=name
     mesh.frustumCulled=false
@@ -91,31 +110,62 @@ async function loadModel(data,scene){
     mesh.bindMode=T.DetachedBindMode
     scene.add(mesh)
     const channels=int()
+    const controls=morphs[name]=Object.create(null)
+    const animated=[]
+    const bindPose=positions.slice()
+    const applyShape=(shape,weight)=>{
+      for(let j=0;j<shape.ids.length;j++){
+        const k=shape.ids[j]
+        for(let a=0;a<3;a++)positions[k+a]+=shape.values[j*3+a]*weight
+      }
+    }
     for(let j=0;j<channels;j++){
-      // The asset labels negative X as Left. Before the CSS mirror that
-      // is the person's anatomical right, including unilateral blinks.
-      const key=string().replace(/(Left|Right)$/,s=>s==='Left'?'Right':'Left')
+      const key=string(),weight=float()
       // A vertex id fits in 16 bits, but its xyz offset may exceed 65535.
       const len=int(),ids=new Uint32Array(len),values=new Float32Array(len*3)
       for(let k=0;k<len;k++){
         ids[k]=short()*3
         for(let a=0;a<3;a++)values[k*3+a]=float()
       }
-      shapes[key]={ids,values,weight:0}
+      const shape=controls[key]={ids,values,weight}
+      if(weight)applyShape(shape,weight)
+      // The FBX includes multiple expression sets. Drive one compatible
+      // set per signal to avoid doubling the displacement from a blink.
+      if(name==='Body'&&((j>=280&&j<=327)||/^Mouth(Dimple|Stretch)(Left|Right)$/.test(key))){
+        const signal=key.replace(/(Left|Right)$/,s=>s==='Left'?'Right':'Left')
+        const mapped=signal[0].toLowerCase()+signal.slice(1)
+        shapes[mapped]=shape
+        animated.push(mapped)
+      }
     }
-    if(channels){
-      const original=positions.slice()
+    const restingPose=positions.slice()
+    const active=new Set(animated.map(key=>shapes[key]))
+    shapeLayers[name]={
+      set(key,value){
+        const shape=controls[key]
+        if(!shape||!Number.isFinite(value))throw Error('无效的形变名称或权重')
+        shape.weight=clamp(value,0,1)
+        positions.set(bindPose)
+        for(const item of Object.values(controls)){
+          if(!active.has(item)&&item.weight)applyShape(item,item.weight)
+        }
+        restingPose.set(positions)
+        for(const item of active)if(item.weight)applyShape(item,item.weight)
+        pos.needsUpdate=true
+        geo.computeVertexNormals()
+      }
+    }
+    geo.computeVertexNormals()
+    if(animated.length){
       // Update positions before Three.js uploads the geometry for this frame.
       root.userData.setExpression=(expression,reset=false)=>{
-        positions.set(original)
-        for(const [key,s] of Object.entries(shapes)){
+        positions.set(restingPose)
+        for(const key of animated){
+          const s=shapes[key]
           const rate=reset?1:key.startsWith('eyeBlink') ? .85 : .62
           s.weight+=(clamp(expression[key]||0,0,1)-s.weight)*rate
           if(s.weight<.002)continue
-          for(let j=0;j<s.ids.length;j++){
-            const k=s.ids[j]
-            for(let a=0;a<3;a++)positions[k+a]+=s.values[j*3+a]*s.weight
-          }
+          applyShape(s,s.weight)
         }
         pos.needsUpdate=true
       }
@@ -123,7 +173,7 @@ async function loadModel(data,scene){
   }
   if(offset!==data.byteLength)throw Error('角色数据长度异常')
   await Promise.all(pending)
-  return {root,rest,bones:byName,shapes}
+  return {root,rest,bones:byName,shapes,morphs,shapeLayers}
 }
 export async function createRig(canvas){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
@@ -134,7 +184,10 @@ export async function createRig(canvas){
   const rim=new T.DirectionalLight(0xa6b5ff,2.8)
   rim.position.set(1,2,-2)
   scene.add(light,rim,new T.HemisphereLight(0xfffaff,0xe0d7ff,1.65))
-  const {root,rest,bones,shapes}=await loadModel(await (await fetch('canine.bin')).arrayBuffer(),scene)
+  const response=await fetch('canine.bin?v=7')
+  if(!response.ok)throw Error('角色下载失败')
+  const data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  const {root,rest,bones,shapes,morphs,shapeLayers}=await loadModel(data,scene)
   let aspect=1,scale=1,first=true,leftIndex=12
   function resize(){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -342,6 +395,66 @@ export async function createRig(canvas){
     }
     return result
   }
+  function trackLeg(side,hipIndex,screen,world,body){
+    const thigh=side==='L'?'Left leg':'Right leg'
+    const shin='shin.'+side,foot='foot.'+side
+    const hip=screen(hipIndex),knee=screen(hipIndex+2),ankle=screen(hipIndex+4)
+    const heel=screen(hipIndex+6),toe=screen(hipIndex+8)
+    const top=delta(rest[thigh],rest[shin]),bottom=delta(rest[shin],rest[foot])
+    const a=top.length(),b=bottom.length()
+    const hip3=world(hipIndex),knee3=world(hipIndex+2),ankle3=world(hipIndex+4)
+    if(!hip||!knee){
+      for(const name of [thigh,shin,foot])bones[name].quaternion.slerp(Q(),first?1:.22)
+      return
+    }
+    const direction=delta(hip,knee).divideScalar(scale)
+    if(hip3&&knee3)direction.z=(knee3.z-hip3.z)*a/Math.max(.1,hip3.distanceTo(knee3))
+    let upper=direction.clone(),lower=bottom.clone().applyQuaternion(body)
+    if(ankle){
+      const reach=delta(hip,ankle).divideScalar(scale)
+      const vertical=delta(knee,ankle).divideScalar(scale)
+      if(hip3&&knee3&&ankle3){
+        const firstSegment=delta(hip3,knee3),secondSegment=delta(knee3,ankle3)
+        const projected=firstSegment.clone().normalize().multiplyScalar(a)
+          .addScaledVector(secondSegment.clone().normalize(),b)
+        reach.z=projected.z
+        // Retain the measured bend when the ankle and hip overlap on screen.
+        const distance=clamp(projected.length(),Math.abs(a-b)+.01,a+b)
+        const planeLength=Math.hypot(reach.x,reach.y)
+        if(planeLength>distance)reach.multiplyScalar(distance/planeLength)
+        else if(planeLength>0){
+          const z=Math.sqrt(Math.max(0,distance*distance-planeLength*planeLength))
+          reach.z=Math.sign(projected.z||1)*Math.min(z,Math.abs(projected.z)+.045)
+        }
+        if(reach.length()<distance*.97)reach.lerp(projected,.6)
+      }else{
+        const bend=Math.sqrt(Math.max(0,a*a-direction.x**2-direction.y**2))
+        direction.z=Math.max(direction.z,bend*.8)
+        reach.z=direction.z-Math.sqrt(Math.max(0,b*b-vertical.x**2-vertical.y**2))
+      }
+      const length=clamp(reach.length(),Math.abs(a-b)+.01,a+b)
+      const axis=reach.normalize()
+      const bend=direction.clone().projectOnPlane(axis)
+      if(bend.length()<.025)bend.copy(V(0,0,1).applyQuaternion(body).projectOnPlane(axis))
+      const along=(a*a-b*b+length*length)/(2*length)
+      upper=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
+      lower=axis.clone().multiplyScalar(length).sub(upper)
+    }
+    const swing=aim(top,upper)
+    rotate(thigh,swing,.56)
+    rotate(shin,aim(bottom.applyQuaternion(swing),lower).multiply(swing),.56)
+    const heel3=world(hipIndex+6),toe3=world(hipIndex+8)
+    if(heel&&toe){
+      const forward=heel3&&toe3?delta(heel3,toe3):delta(heel,toe)
+      if(forward.lengthSq()>.0001){
+        const turn=Math.atan2(forward.x,forward.z)
+        const pitch=clamp(Math.atan2(-forward.y,Math.hypot(forward.x,forward.z))-.22,-.7,.85)
+        rotate(foot,Q().setFromEuler(new T.Euler(pitch,turn,0,'YXZ')),.48)
+        return
+      }
+    }
+    bones[foot].quaternion.slerp(Q(),first?1:.27)
+  }
   function preview(){
     first=true
     for(const b of Object.values(bones)){
@@ -350,14 +463,20 @@ export async function createRig(canvas){
       b.position.copy(rest[b.name])
       if(b.parent!==root)b.position.sub(rest[b.parent.name])
     }
-    scale=Math.min(1.08,aspect/.72)
+    scale=Math.min(.37,aspect/1.12)
     root.scale.setScalar(scale)
-    root.position.set(-aspect*.035,.18-1.65*scale,0)
+    root.position.set(-aspect*.035,.42-1.86*scale,0)
+    rotate('Hips',Q().setFromAxisAngle(V(0,1,0),-.46))
+    rotate('Chest',Q().setFromAxisAngle(V(0,1,0),-.28))
+    bones['Tail.001'].quaternion.setFromAxisAngle(V(0,1,0),-.55)
     rotate('Head',Q().setFromEuler(new T.Euler(-.06,.15,-.08)))
     const shoulder=bones['upper_arm.L'].getWorldPosition(V())
     const elbow=shoulder.clone().add(V(-.09,-.17,.16).multiplyScalar(scale))
     solveArm('L',elbow,elbow.clone().add(V(.04,.17,.16).multiplyScalar(scale)))
     rotate('hand.L',Q().setFromAxisAngle(V(0,1,0),1.45).multiply(Q().setFromAxisAngle(V(0,0,1),-2.15)))
+    const other=bones['upper_arm.R'].getWorldPosition(V())
+    const lowered=other.clone().add(V(.12,-.23,.04).multiplyScalar(scale))
+    solveArm('R',lowered,lowered.clone().add(V(-.055,-.22,.06).multiplyScalar(scale)))
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     renderer.render(scene,camera)
   }
@@ -384,6 +503,7 @@ export async function createRig(canvas){
     // The model's L side is negative X before the final CSS mirror.
     // Preserve the mapping when shoulders disappear behind the hands.
     const world=i=>visible(i)&&metric(poseWorld?.[i])?cameraPoint(poseWorld[i]):null
+    const screen=i=>visible(i)&&pose[i].x>=0&&pose[i].x<=1&&pose[i].y>=0&&pose[i].y<=1?point(pose[i]):null
     const shoulders=[11,12].every(i=>finite(pose?.[i])&&(pose[i].visibility??1)>.22)
     const span=shoulders?Math.abs(pose[11].x-pose[12].x)*ratio*crop:0
     const width=hasFace?across.length():span*.47
@@ -436,9 +556,23 @@ export async function createRig(canvas){
       const size=heightScale>0?T.MathUtils.lerp(shoulderScale,clamp(heightScale,shoulderScale*.85,shoulderScale*1.2),.8):shoulderScale
       targetScale=clamp(size,faceScale*.82,faceScale*1.25)
     }
+    const hips=screen(23)&&screen(24)?middle(screen(23),screen(24)):null
+    const ankles=[screen(27),screen(28)].filter(Boolean)
+    const fullBody=hips&&ankles.length&&eyes.y-hips.y>.08*targetScale
+    if(fullBody){
+      const lowest=Math.min(...ankles.map(p=>p.y))
+      const torsoSize=(eyes.y-hips.y)/(rest.LeftEye.y-rest.Hips.y)
+      const standingSize=(eyes.y-lowest)/(rest.LeftEye.y-rest['foot.L'].y)
+      const reference=clamp(torsoSize,targetScale*.76,targetScale*1.24)
+      targetScale=T.MathUtils.lerp(reference,clamp(standingSize,reference*.92,reference*1.15),.65)
+    }
     const resizeRate=clamp(.2+Math.abs(targetScale-scale)/scale*2,.2,.75)
     scale=first?targetScale:T.MathUtils.lerp(scale,targetScale,resizeRate)
     root.scale.setScalar(scale)
+    const hipAxis=world(23)&&world(24)?delta(world(24),world(23)):null
+    const hipYaw=hipAxis&&hipAxis.x>0?Math.atan2(-hipAxis.z,hipAxis.x):yaw
+    const pelvis=lockFront?Q():Q().setFromEuler(new T.Euler(0,clamp(hipYaw,-1.25,1.25),roll*.5,'ZXY'))
+    rotate('Hips',pelvis,lockFront?1:.38)
     if(lockFront){
       bones.Spine.quaternion.identity()
       bones.Chest.quaternion.identity()
@@ -458,7 +592,14 @@ export async function createRig(canvas){
     // relative positions of the neck and shoulder joints.
     const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
     const offset=delta(anchor,eyes)
+    if(fullBody)offset.lerp(delta(bones.Hips.getWorldPosition(V()),hips),.28)
+    offset.z=0
     root.position.addScaledVector(offset,first?1:clamp(.32+offset.length()/scale*9,.32,.92))
+    const bodyRotation=bones.Hips.getWorldQuaternion(Q())
+    trackLeg('L',24,screen,world,bodyRotation)
+    trackLeg('R',23,screen,world,bodyRotation)
+    // The tail follows the pelvis with a gentle curve to the side.
+    bones['Tail.001'].quaternion.slerp(Q().setFromAxisAngle(V(0,1,0),-.58),first?1:.25)
     const expression={}
     for(const {categoryName,score} of face?.faceBlendshapes?.[0]?.categories??[]){
       const key=categoryName.replace('browOuter','browOutter')
@@ -528,6 +669,10 @@ export async function createRig(canvas){
     return true
   }
   resize()
-  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes}
+  function setBlendShape(mesh,key,weight){
+    shapeLayers[mesh].set(key,weight)
+    renderer.render(scene,camera)
+  }
+  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape}
 }
 

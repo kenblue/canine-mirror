@@ -1,6 +1,6 @@
 # 兽镜 · Canine Mirror
 
-手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=6)。允许前置相机访问后，先让脸、肩膀和双肘一起入镜，再张开双手试试挥爪、握拳和微笑。摄像头画面仅在当前浏览器处理。
+手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=7)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
 
 开启相机后，点左上角「切到后置」即可拍摄面前的人，再点「切到前置」恢复自拍。前置画面和照片使用镜像，后置保持原方向。切换镜头会保留关键点和影棚设置，清除之前的姿势和背景缓存。若目标镜头不可用，网页会尝试恢复原镜头。关闭相机后再次开启默认使用前置。
 
@@ -18,7 +18,7 @@
 
 实景模式用人体分割隐藏真人轮廓，优先用之前拍到的同一位置的背景填补空缺。手机固定时，身体稍微左右移动能让相机看到更多背景。一直被挡住的区域会根据周围景物估算，可能较模糊。缓存仅保留在页面内存中，关闭相机或切换模式时清除。影棚模式隐藏整个相机背景。拍照生成的 PNG 不包含关键点调试层。
 
-若看不到彩色的手指连线，可以把手机放远一点，让手腕和肘部一起入镜。单目相机在手指互相遮挡、动作很快或手掌贴近镜头时可能丢点。模型只包含上半身，建议取景到腰部以上。
+全身跟踪使用髋、膝、踝、脚跟和脚尖的关键点。抬腿时让双脚和膝盖一起入镜。腿部出画后逐渐恢复自然姿势。尾巴跟随骨盆转动。若看不到彩色的手指连线，可以把手机放远一点，让手腕和肘部一起入镜。
 
 ## 本地运行与发布
 
@@ -30,7 +30,9 @@
 
 ## 模型与验证
 
-模型使用 Masculine Canine Revamped Mohawk Tail2 的 Body、ExtraHair、Props 和 MohawkHair。导出的上半身网格、骨骼、蒙皮和 52 个 ARKit 形变保存在 canine.bin，保留原体型权重。使用 Three.js 光照和原材质的主色贴图。尾巴和下半身不参与渲染。
+模型使用 Masculine Canine Revamped Mohawk Tail2 的 Body、Props、MohawkHair、Tail2 和 Underwear。全身网格、110 根骨骼、蒙皮和 566 个 BlendShapes 保存在 gzip 压缩的 `canine.bin` 中。体型和服装使用场景权重，动态表情使用 ARKit 和兼容的 VRC 通道。开发时可通过 `rig.setBlendShape('Tail2','Wide',0.5)` 调整形变。纹身用原材质的红通道遮罩和金色 MatCap 贴图在 Three.js 中渲染。
+
+在原项目的 CanineMirror 目录中，用 Blender 5.2 运行 `blender -b --factory-startup --python export-avatar.py` 导出 FBX 和场景权重。用安装 Pillow 的 Python 执行 `python export-textures.py` 生成新增贴图。最后运行 `npm run build` 更新发布目录。
 
 跟踪参考 [Google 的 Holistic 网页示例](https://github.com/google-ai-edge/mediapipe-samples-web/blob/main/src/workers/holistic-landmarker.worker.ts)，每个处理帧只运行一次 Holistic。骨骼映射参考 [Kalidokit 的手指解算](https://github.com/yeemachine/kalidokit/blob/main/src/HandSolver/index.ts)、[手臂解算](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcArms.ts)和[头部姿态](https://github.com/yeemachine/kalidokit/blob/main/src/FaceSolver/calcHead.ts)，结合兽设的骨长、掌心朝向和前置镜像坐标单独适配。网页不依赖 Kalidokit 运行库。
 

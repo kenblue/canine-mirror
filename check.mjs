@@ -70,7 +70,7 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=6':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=7':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -104,6 +104,15 @@ try{
    const canvas=document.createElement('canvas')
    document.querySelector('#avatar').replaceWith(canvas)
    const rig=await createRig(canvas)
+   for(const [name,count] of Object.entries({Body:512,Props:12,MohawkHair:5,Tail2:7,Underwear:30})){
+     if(Object.keys(rig.morphs[name]).length!==count)throw Error('Missing blend shapes '+name)
+   }
+   if(rig.morphs.ExtraHair||!rig.bones['Tail.008'])throw Error('Wrong avatar components')
+   if(rig.morphs.Body.Buff.weight!==1||rig.morphs.Underwear['Clipping Fix'].weight!==1)throw Error('Scene defaults')
+   rig.setBlendShape('Tail2','Wide',.5)
+   if(rig.morphs.Tail2.Wide.weight!==.5)throw Error('Tail shape')
+   rig.setBlendShape('Tail2','Wide',0)
+   if(!rig.shapes.mouthStretchLeft||!rig.shapes.mouthDimpleRight)throw Error('Missing expression mappings')
    if(Math.max(...rig.shapes.jawOpen.ids)<=65535)throw Error('Wrapped shape offsets')
    const pt=(x,y,z=0)=>({x,y,z,visibility:1})
    const points=Array.from({length:478},()=>pt(.5,.3))
@@ -222,7 +231,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=6')
+   const {createRig}=await import('./rig.mjs?v=7')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -263,6 +272,43 @@ try{
    // with the torso instead of aiming at a fabricated center-of-frame wrist.
    for(const i of [13,14,15,16])pose[i].visibility=0
    turn(-.35,.88,0)
+   window.legModel=()=>{
+     for(const i of [33,263,234,454,10,152])mesh[i]=p((mesh[i].x-.5)*ratio*.48,.145)
+     mesh[10].y=.1
+     mesh[152].y=.21
+     const set=(i,x,y,z)=>{
+       world[i]={x,y:-y,z:-z}
+       pose[i]=p(x,.49-y*.48,-z*.48)
+     }
+     for(const side of ['L','R']){
+       const index=side==='L'?24:23
+       const sign=side==='L'?-1:1
+       for(const j of [23,24]){
+         const x=j===24?-.1:.1
+         set(j,x,0,0)
+         set(j+2,x,-.42,0)
+         set(j+4,x,-.84,0)
+         set(j+6,x,-.87,-.04)
+         set(j+8,x,-.91,.15)
+       }
+       for(const i of [11,12])set(i,i===11 ? .167 : -.167,.47,0)
+       const x=sign*.1
+       set(index+2,x,-.1,.4)
+       set(index+4,x,-.51,.41)
+       set(index+6,x,-.55,.36)
+       set(index+8,x+sign*.16,-.6,.49)
+       clear()
+       update(face,pose,empty,ratio,1,0,world)
+       const hip=pos(side==='L'?'Left leg':'Right leg')
+       const leg=pos('shin.'+side)
+       const foot=pos('foot.'+side)
+       const angle=pos('toe.'+side).sub(foot)
+       const other=pos('foot.'+(side==='L'?'R':'L'))
+       if(leg.z-hip.z<.09||foot.z-hip.z<.09||foot.y<other.y+.07)throw Error('Lifted knee '+side+' '+[leg.z-hip.z,foot.z-hip.z,foot.y-other.y])
+       if(angle.x*sign<.01)throw Error('Foot direction '+side)
+     }
+     console.log('Left and right knee lifts and foot rotation OK')
+   }
    window.reachModel=()=>{
      turn(0,0,0)
      for(const side of ['L','R']){
@@ -292,6 +338,8 @@ try{
  await page.screenshot({path:'torso-turn.png'})
  await page.evaluate(()=>window.reachModel())
  await page.screenshot({path:'reach.png'})
+ await page.evaluate(()=>window.legModel())
+ await page.screenshot({path:'leg-lift.png'})
  await page.setViewportSize({width:390,height:844})
  await page.reload()
  await page.waitForSelector('#start:enabled')
@@ -375,7 +423,7 @@ try{
    const checkLens=async (rear,arms=true,hands=arms)=>{
      await page.waitForFunction(([rear,hands])=>!document.querySelector('#flip').disabled&&
        document.querySelector('main').classList.contains('rear')===rear&&
-       document.querySelector('#status').textContent===(hands?'脸和双肩 · 双手':'脸和双肩'),[rear,hands])
+       document.querySelector('#status').textContent===(hands?'全身 · 双手':'全身'),[rear,hands])
      assert.equal(await page.getAttribute('#arms','aria-pressed'),String(arms))
      assert.equal(await page.getAttribute('#hands','aria-pressed'),String(hands))
      assert.equal(await page.isDisabled('#hands'),!arms)

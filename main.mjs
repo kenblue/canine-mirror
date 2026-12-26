@@ -1,4 +1,4 @@
-import {createRig} from './rig.mjs?v=6'
+import {createRig} from './rig.mjs?v=7'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -242,7 +242,7 @@ function drawBackground(box,result){
 }
 const faceLines=[...HolisticLandmarker.FACE_LANDMARKS_CONTOURS,
   ...HolisticLandmarker.FACE_LANDMARKS_LEFT_IRIS,...HolisticLandmarker.FACE_LANDMARKS_RIGHT_IRIS]
-const bodyPoints=new Set([11,12,13,14,15,16,23,24])
+const bodyPoints=new Set([11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32])
 const facePoints=new Set([1,10,33,61,152,263,291,468,473])
 const bodyLines=HolisticLandmarker.POSE_CONNECTIONS.filter(({start,end})=>bodyPoints.has(start)&&bodyPoints.has(end))
 function drawPoints([x,y,w,h],result,pose,hands){
@@ -255,7 +255,7 @@ function drawPoints([x,y,w,h],result,pose,hands){
   const unit=overlay.height/Math.max(1,overlay.clientHeight)
   function trace(list,lines,color,width,radius,selected){
     if(!list?.length)return
-    const visible=p=>p&&(list!==pose||(p.visibility??1)>.4)
+    const visible=p=>p&&(list!==pose||((p.visibility??1)>.4&&p.y>=0&&p.y<=1&&p.x>=0&&p.x<=1))
     pen.beginPath()
     for(const {start,end} of lines){
       const a=list[start],b=list[end]
@@ -299,7 +299,8 @@ function renderFrame(result,ratio,crop,box,now){
   get('photo').disabled=!rendered
   drawBackground(box,result)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
-  const label=(face?.length?(body?'脸和双肩':'请露出双肩'):'请对准面部')+
+  const fullBody=[23,24,25,26,27,28].every(i=>pose?.[i]?.visibility>.4&&pose[i].y<=1&&pose[i].y>=0)
+  const label=(face?.length?(body?(fullBody?'全身':'脸和双肩'):'请露出双肩'):'请对准面部')+
     (trackArms&&trackHands?' · '+['未见手','单手','双手'][hands.landmarks.length]:'')
   if(status.textContent!==label)status.textContent=label
 }
