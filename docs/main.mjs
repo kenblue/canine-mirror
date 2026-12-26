@@ -1,4 +1,4 @@
-import {createRig} from './rig.mjs?v=8'
+import {createRig} from './rig.mjs?v=9'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -245,7 +245,7 @@ const faceLines=[...HolisticLandmarker.FACE_LANDMARKS_CONTOURS,
 const bodyPoints=new Set([11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32])
 const facePoints=new Set([1,10,33,61,152,263,291,468,473])
 const bodyLines=HolisticLandmarker.POSE_CONNECTIONS.filter(({start,end})=>bodyPoints.has(start)&&bodyPoints.has(end))
-function drawPoints([x,y,w,h],result,pose,hands){
+function drawPoints([x,y,w,h],result,pose,hands,rendered){
   // Draw this exact input frame, not the video element which may have advanced.
   pen.clearRect(0,0,overlay.width,overlay.height)
   pen.globalAlpha=.8
@@ -283,6 +283,21 @@ function drawPoints([x,y,w,h],result,pose,hands){
     pen.fill()
   }
   trace(pose,bodyLines,'#dcff80',3,4.5,bodyPoints)
+  if(rendered&&trackArms){
+    // White dashes are the actual rendered bones. Both canvases use the
+    // same CSS mirror, so the comparison works on either camera.
+    for(const [side,index] of [['L',12],['R',11]]){
+      if(!pose?.[index+2]||pose[index+2].visibility<=.4)continue
+      const path=rig.projectedArm(side)
+      pen.beginPath()
+      for(const point of path)pen.lineTo(point.x*overlay.width,point.y*overlay.height)
+      pen.setLineDash([5*unit,5*unit])
+      pen.lineWidth=2*unit
+      pen.strokeStyle='#fff'
+      pen.stroke()
+      pen.setLineDash([])
+    }
+  }
   trace(result.faceLandmarks[0],faceLines,'#fff',1,1.6,facePoints)
   hands.landmarks.forEach((hand,i)=>trace(hand,HolisticLandmarker.HAND_CONNECTIONS,
     hands.sides[i]==='L'?'#5dfaff':'#ff98c4',1.8,2.6))
@@ -294,8 +309,8 @@ function drawPoints([x,y,w,h],result,pose,hands){
 function renderFrame(result,ratio,crop,box,now){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
-  if(!overlay.hidden)drawPoints(box,result,pose,hands)
   const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true')
+  if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
   get('photo').disabled=!rendered
   drawBackground(box,result)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4

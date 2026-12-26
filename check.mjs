@@ -70,7 +70,7 @@ try{
  const errors=[]
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=8':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=9':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
@@ -104,6 +104,24 @@ try{
    const canvas=document.createElement('canvas')
    document.querySelector('#avatar').replaceWith(canvas)
    const rig=await createRig(canvas)
+   const body=rig.bones.Hips.parent.parent.getObjectByName('Body')
+   const {position,normal}=body.geometry.attributes
+   // These two FBX patches share a vertex on the upper edge of the
+   // visible chest seam. Rebuilding a body shape must also smooth it.
+   const checkChest=()=>{
+     const first=rig.bones.Head.position.clone().fromBufferAttribute(position,13216)
+     const second=first.clone().fromBufferAttribute(position,13233)
+     if(first.distanceTo(second)>1e-6)throw Error('Chest fixture changed')
+     first.fromBufferAttribute(normal,13216)
+     second.fromBufferAttribute(normal,13233)
+     if(first.distanceTo(second)>1e-6)throw Error('Chest lighting seam')
+   }
+   checkChest()
+   rig.setBlendShape('Body','Buff',.8)
+   checkChest()
+   rig.setBlendShape('Body','Buff',1)
+   checkChest()
+   console.log('Chest normals match at rest and after shape changes')
    for(const [name,count] of Object.entries({Body:512,Props:12,MohawkHair:5,Tail2:7,Underwear:30})){
      if(Object.keys(rig.morphs[name]).length!==count)throw Error('Missing blend shapes '+name)
    }
@@ -231,7 +249,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=8')
+   const {createRig}=await import('./rig.mjs?v=9')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -274,6 +292,40 @@ try{
    // The upper-body fixture has no leg landmarks.
    for(let i=25;i<=32;i++)pose[i].visibility=0
    turn(-.35,.88,0)
+   window.testArmPath=()=>{
+     const sides=['L','R']
+     const errors=[]
+     for(let frame=0;frame<18;frame++){
+       const angle=frame*.27
+       const coordinates=[]
+       for(const side of sides){
+         const s=side==='L'?-1:1,index=side==='L'?12:11
+         const shoulder=.167*s
+         const elbow=shoulder+s*(.125+.095*Math.cos(angle))
+         const y=.522+.14*Math.sin(angle)
+         const wrist=elbow-s*(.13+.065*Math.sin(angle))
+         const wy=y-.11-.045*Math.cos(angle)
+         pose[index+2]=p(elbow,y,-.11)
+         pose[index+4]=p(wrist,wy,-.22)
+         world[index+2]={x:elbow,y:y-.522,z:-.11}
+         world[index+4]={x:wrist,y:wy-.522,z:-.22}
+         coordinates.push([side,index])
+       }
+       if(frame===0)turn(0,0,0)
+       update(face,pose,empty,ratio,1,frame*40,world)
+       for(const [side,index] of coordinates){
+         const path=['upper_arm.','forearm.','hand.'].map((name,i)=>{
+           const joint=pos(name+side),target=pose[index+2*i]
+           return {x:joint.x,y:joint.y,tx:(target.x-.5)*ratio,ty:.5-target.y}
+         })
+         errors.push(path.map(q=>Math.hypot(q.x-q.tx,q.y-q.ty)*innerHeight))
+       }
+     }
+     const max=errors[0].map((_,i)=>Math.max(...errors.map(e=>e[i])))
+     const mean=errors[0].map((_,i)=>errors.reduce((sum,e)=>sum+e[i],0)/errors.length)
+     console.log('Arm projection shoulder, elbow, wrist in CSS px, max:',max.map(Math.round),'mean:',mean.map(Math.round))
+     if(max[0]>4||max[1]>2||max[2]>2)throw Error('Arm path mismatch: '+max)
+   }
    window.testWrist=()=>{
      const sides=['L','R']
      const wrists={}
@@ -408,6 +460,8 @@ try{
    }
  })
  await page.screenshot({path:'torso-turn.png'})
+ await page.evaluate(()=>window.testArmPath())
+ await page.screenshot({path:'arm-path.png'})
  await page.evaluate(()=>window.testWrist())
  await page.screenshot({path:'wrist-turn.png'})
  await page.evaluate(()=>window.reachModel())

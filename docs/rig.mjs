@@ -93,6 +93,35 @@ function prepareForearm(bones,byName,rest,side){
     }
   }
 }
+function smoothChestNormals(geometry,bones){
+  // The FBX splits the chest into patches, including coincident vertices
+  // with slightly different UVs. Share lighting across those boundaries.
+  const {position,normal,skinIndex,skinWeight}=geometry.attributes
+  const chestBones=new Set(bones.flatMap((bone,index)=>/^(Pecs|Nips)_[LR]$/.test(bone.name)?[index]:[]))
+  const duplicates=new Map()
+  for(let i=0;i<position.count;i++){
+    const slot=i*4
+    let chest=false
+    for(let j=0;j<4;j++){
+      if(skinWeight.array[slot+j]>0&&chestBones.has(skinIndex.array[slot+j]))chest=true
+    }
+    if(!chest)continue
+    const key=[position.getX(i),position.getY(i),position.getZ(i)].join(',')
+    const group=duplicates.get(key)
+    if(group)group.push(i)
+    else duplicates.set(key,[i])
+  }
+  for(const group of duplicates.values()){
+    if(group.length<2)continue
+    const directions=group.map(i=>V().fromBufferAttribute(normal,i))
+    const average=directions.reduce((sum,n)=>sum.add(n),V()).normalize()
+    // Keep deliberately sharp edges and separate surfaces intact.
+    if(directions.some(n=>n.dot(average)<.94))continue
+    for(const i of group)normal.setXYZ(i,average.x,average.y,average.z)
+  }
+  normal.needsUpdate=true
+}
+
 async function loadModel(data,scene){
   const view=new DataView(data), decoder=new TextDecoder()
   if(decoder.decode(new Uint8Array(data,0,4))!=='CM07')throw Error('角色数据版本不匹配')
@@ -196,6 +225,10 @@ async function loadModel(data,scene){
     }
     const restingPose=positions.slice()
     const active=new Set(animated.map(key=>shapes[key]))
+    const updateNormals=()=>{
+      geo.computeVertexNormals()
+      if(name==='Body')smoothChestNormals(geo,bones)
+    }
     shapeLayers[name]={
       set(key,value){
         const shape=controls[key]
@@ -208,10 +241,10 @@ async function loadModel(data,scene){
         restingPose.set(positions)
         for(const item of active)if(item.weight)applyShape(item,item.weight)
         pos.needsUpdate=true
-        geo.computeVertexNormals()
+        updateNormals()
       }
     }
-    geo.computeVertexNormals()
+    updateNormals()
     if(animated.length){
       // Update positions before Three.js uploads the geometry for this frame.
       root.userData.setExpression=(expression,reset=false)=>{
@@ -268,63 +301,106 @@ export async function createRig(canvas){
     palmFrames[side]=basis(delta(rest['hand.'+side],base('f_middle')),delta(base('f_pinky'),base('f_index')))
   }
 
-  // Keep the original bone offsets. The elbow lies on the circle where
-  // the upper arm and forearm can both reach the target wrist.
-  function solveArm(side,elbow,wrist,measuredElbow,forward=0){
+  // Keep measured joints on the same screen path as the overlay. Each
+  // segment has two possible depths, but only one measured 2D direction.
+  function fitArm(shoulder,elbow,wrist,a,b,forward,state){
+    const upper=delta(shoulder,elbow)
+    const lower=delta(elbow,wrist)
+    const projectedLength=v=>Math.hypot(v.x,v.y)
+    const reach=delta(shoulder,wrist)
+    const desiredUpper=projectedLength(upper),desiredLower=projectedLength(lower)
+    // Allow modest proportion differences without stretching the paws.
+    const upperScale=clamp(desiredUpper/a,1,1.16)
+    const lowerScale=clamp(desiredLower/b,1,1.16)
+    a*=upperScale
+    b*=lowerScale
+    const span=projectedLength(reach)
+    if(span>a+b){
+      reach.multiplyScalar((a+b)/span)
+      upper.copy(reach).multiplyScalar(a/(a+b))
+      lower.copy(reach).sub(upper)
+    }else if(desiredUpper>a||desiredLower>b){
+      // For an unreachable elbow, keep the wrist fixed and choose the
+      // nearest point inside both projected reach circles.
+      const constrain=(v,length)=>{
+        const projected=projectedLength(v)
+        if(projected>length){v.x*=length/projected;v.y*=length/projected}
+      }
+      const goal=upper.clone()
+      constrain(upper,a)
+      lower.copy(reach).sub(upper)
+      if(projectedLength(lower)>b){
+        lower.copy(reach).sub(goal)
+        constrain(lower,b)
+        upper.copy(reach).sub(lower)
+        if(projectedLength(upper)>a&&span>1e-6){
+          const along=(span*span+a*a-b*b)/(2*span)
+          const lateral=Math.sqrt(Math.max(0,a*a-along*along))
+          const sign=Math.sign(reach.x*goal.y-reach.y*goal.x)||1
+          upper.x=(along*reach.x-sign*lateral*reach.y)/span
+          upper.y=(along*reach.y+sign*lateral*reach.x)/span
+          lower.copy(reach).sub(upper)
+        }
+      }
+    }
+    const z1=Math.sqrt(Math.max(0,a*a-projectedLength(upper)**2))
+    const z2=Math.sqrt(Math.max(0,b*b-projectedLength(lower)**2))
+    let best=Infinity
+    for(const e of [-z1,z1])for(const f of [-z2,z2]){
+      const wristDepth=e+f
+      const depthError=(e-(elbow.z-shoulder.z))**2+(wristDepth-(wrist.z-shoulder.z))**2
+      const continuity=state.depth?((e-state.depth[0])**2+(f-state.depth[1])**2)*.3:0
+      const score=depthError+continuity+forward*(a+b-wristDepth)**2
+      if(score<best){
+        best=score
+        upper.z=e
+        lower.z=f
+      }
+    }
+    state.depth=[upper.z,lower.z]
+    return {upper,lower,upperScale,lowerScale}
+  }
+
+  function solveArm(side,elbow,wrist,measuredElbow,forward=0,state={}){
     const upper='upper_arm.'+side,lower='forearm.'+side,palm='hand.'+side
     const shoulder=bones[upper].getWorldPosition(V())
     const u=delta(rest[upper],rest[lower]),v=delta(rest[lower],rest[palm])
     const a=u.length()*scale,b=v.length()*scale
+    let upperDir,lowerDir,upperScale=1,lowerScale=1
     if(measuredElbow){
-      // Each projected bone admits two depth signs. Prefer the solution
-      // closest to the pose estimate to keep the elbow on the traced arm.
-      const upperZ=Math.sqrt(Math.max(0,a*a-(elbow.x-shoulder.x)**2-(elbow.y-shoulder.y)**2))
-      const lowerZ=Math.sqrt(Math.max(0,b*b-(wrist.x-elbow.x)**2-(wrist.y-elbow.y)**2))
-      const tolerance=(.3*scale)**2
-      let best=tolerance,ez=0,wz=0
-      for(const e of [upperZ,-upperZ])for(const w of [e+lowerZ,e-lowerZ]){
-        if(w<=0)continue
-        const score=(e+shoulder.z-elbow.z)**2+(w+shoulder.z-wrist.z)**2
-        if(score<best){best=score;ez=e;wz=w}
+      const fit=fitArm(shoulder,elbow,wrist,a,b,forward,state)
+      upperDir=fit.upper
+      lowerDir=fit.lower
+      upperScale=fit.upperScale
+      lowerScale=fit.lowerScale
+    }else{
+      // When the elbow is occluded, aim the chain at the wrist and use
+      // the last bend direction or a relaxed elbow as the guide.
+      state.depth=null
+      const reach=delta(shoulder,wrist)
+      const maxReach=(.995+.0048*forward)*(a+b),minReach=.18*scale
+      const xy=Math.hypot(reach.x,reach.y)
+      if(xy>maxReach){
+        reach.x*=maxReach/xy
+        reach.y*=maxReach/xy
       }
-      // A foreshortened arm can also look like a tightly folded elbow.
-      // Prefer the forward branch when the depth or palm size confirms it.
-      const weight=.9*(1-best/tolerance)*(1-forward)
-      elbow.z=T.MathUtils.lerp(elbow.z,shoulder.z+ez,weight)
-      wrist.z=T.MathUtils.lerp(wrist.z,shoulder.z+wz,weight)
+      const near=Math.sqrt(Math.max(0,minReach**2-xy**2))
+      const far=Math.sqrt(Math.max(0,maxReach**2-xy**2))
+      reach.z=clamp(T.MathUtils.lerp(reach.z,Math.max(reach.z,far),forward),near,far)
+      const length=reach.length()
+      const axis=reach.normalize()
+      const along=(a*a-b*b+length*length)/(2*length)
+      const bend=delta(shoulder,elbow).projectOnPlane(axis)
+      if(forward>.5||bend.length()<.04*scale)bend.copy(V(side==='L'?-1:1,-.75,-.35).projectOnPlane(axis))
+      if(bend.lengthSq()<1e-8)bend.copy(V(0,0,1).projectOnPlane(axis))
+      upperDir=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
+      lowerDir=axis.clone().multiplyScalar(length).sub(upperDir)
     }
-    // Preserve screen coordinates first when either segment is out of reach.
-    const reach=delta(shoulder,wrist)
-    const maxReach=(.995+.0048*forward)*(a+b),minReach=.18*scale
-    const xy=Math.hypot(reach.x,reach.y)
-    if(xy>maxReach){
-      reach.x*=maxReach/xy
-      reach.y*=maxReach/xy
-    }
-    const near=Math.sqrt(Math.max(0,minReach**2-xy**2))
-    const far=Math.sqrt(Math.max(0,maxReach**2-xy**2))
-    if(forward>0){
-      const e=delta(shoulder,elbow),f=delta(elbow,wrist)
-      const projectedDepth=Math.sqrt(Math.max(0,a*a-e.x*e.x-e.y*e.y))+
-        Math.sqrt(Math.max(0,b*b-f.x*f.x-f.y*f.y))
-      // With no elbow, the old default hanging elbow is not depth evidence.
-      const z=measuredElbow?Math.min(projectedDepth,far):far
-      reach.z=T.MathUtils.lerp(reach.z,Math.max(reach.z,z),forward)
-    }
-    reach.z=clamp(reach.z,near,far)
-    const length=reach.length()
-    const axis=reach.normalize()
-    const along=(a*a-b*b+length*length)/(2*length)
-    const bend=delta(shoulder,elbow).projectOnPlane(axis)
-    const fallback=V(side==='L'?-1:1,-.75,-.35).projectOnPlane(axis)
-    if((!measuredElbow&&forward>.5)||bend.length()<.04*scale)bend.copy(fallback)
-    if(bend.lengthSq()<1e-8)bend.copy(V(0,0,1).projectOnPlane(axis))
-    const upperDir=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
-    const lowerDir=axis.clone().multiplyScalar(length).sub(upperDir)
+    bones[upper].scale.setScalar(upperScale)
+    bones[lower].scale.setScalar(lowerScale/upperScale)
+    bones[palm].scale.setScalar((state.palmSize??1)/lowerScale)
     const swing=aim(u,upperDir)
     rotate(upper,swing,1)
-    // Bend relative to the upper arm's rotation to avoid twisting the
-    // mesh around the elbow when the direction changes.
     const bendRotation=aim(v.applyQuaternion(swing),lowerDir).multiply(swing)
     rotate(lower,bendRotation,1)
     return bendRotation
@@ -370,7 +446,7 @@ export async function createRig(canvas){
     }
     if(!usable(h)){
       state.rotation=null
-      palm.scale.lerp(V(1,1,1),.35)
+      state.palmSize=T.MathUtils.lerp(state.palmSize??1,1,first?1:.35)
       return null
     }
     const observed=basis(delta(h[0],h[9]),delta(h[17],h[5]))
@@ -401,7 +477,7 @@ export async function createRig(canvas){
     }
     state.rotation??=rotation.clone()
     state.rotation.slerp(rotation,rate)
-    palm.scale.setScalar(T.MathUtils.lerp(palm.scale.x,size,first?1:rate))
+    state.palmSize=T.MathUtils.lerp(state.palmSize??1,size,first?1:rate)
     return {wrist,h,inverse:observed.invert(),size}
   }
 
@@ -706,7 +782,21 @@ export async function createRig(canvas){
     for(const side of sides){
       const index=side==='L'?leftIndex:23-leftIndex
       const sign=side==='L'?-1:1
-      const base=bones['upper_arm.'+side].getWorldPosition(V())
+      const shoulder=bones['shoulder.'+side]
+      const upper=bones['upper_arm.'+side]
+      const base=upper.getWorldPosition(V())
+      if(visible(index)){
+        // The dog's shoulder width differs from a person's. Let the
+        // clavicle absorb a small part of the remaining placement error.
+        const pivot=shoulder.getWorldPosition(V())
+        const aimPoint=point(pose[index])
+        aimPoint.z=base.z
+        const correction=aim(delta(pivot,base),delta(pivot,aimPoint))
+        const target=correction.multiply(shoulder.getWorldQuaternion(Q()))
+        const local=shoulder.parent.getWorldQuaternion(Q()).invert().multiply(target)
+        shoulder.quaternion.copy(Q().rotateTowards(local,.58))
+      }else shoulder.quaternion.slerp(Q(),first?1:.35)
+      upper.getWorldPosition(base)
       const state=armState[side]??={}
       if(assigned[side]){
         state.hand=assigned[side]
@@ -741,11 +831,13 @@ export async function createRig(canvas){
       }
       state.wrist??=target.clone()
       state.elbow??=guide.clone()
-      state.wrist.lerp(target,hand?rate:.45)
-      state.elbow.lerp(guide,.6)
+      // The overlay already uses the filtered landmarks. Avoid a second
+      // low-pass filter, which delayed the avatar relative to those lines.
+      state.wrist.lerp(target,hand||wrists[side]?1:.45)
+      state.elbow.lerp(guide,measuredElbow?1:.6)
       state.forward=T.MathUtils.lerp(state.forward??forward,forward,.65)
       const bend=solveArm(side,base.clone().addScaledVector(state.elbow,scale),
-        base.clone().addScaledVector(state.wrist,scale),measuredElbow,state.forward)
+        base.clone().addScaledVector(state.wrist,scale),measuredElbow&&(hand||wrists[side]),state.forward,state)
       twistForearm(side,bend,tracked?state.rotation:null,state,dt)
       animateHand(side,tracked,state)
     }
@@ -758,6 +850,12 @@ export async function createRig(canvas){
     shapeLayers[mesh].set(key,weight)
     renderer.render(scene,camera)
   }
-  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape}
+  function projectedArm(side){
+    return ['upper_arm.','forearm.','hand.'].map(prefix=>{
+      const position=bones[prefix+side].getWorldPosition(V())
+      return {x:.5+position.x/aspect,y:.5-position.y}
+    })
+  }
+  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm}
 }
 
