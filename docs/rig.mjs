@@ -355,9 +355,18 @@ export async function createRig(canvas,progress=()=>{}){
   const compressed=await downloadModel('canine.bin?v=7',24950146,n=>progress('模型加载中',n))
   const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress)
-  function render(){
+  function render(clip){
     for(const elbow of elbows)elbow.update()
+    if(clip){
+      // Scissor in renderer units so the saved PNG has the same protected
+      // region as the preview, including on a high-DPI mirrored front camera.
+      const {x:w,y:h}=renderer.getSize(new T.Vector2())
+      renderer.clear()
+      renderer.setScissor(clip.left*w,0,(clip.right-clip.left)*w,h)
+      renderer.setScissorTest(true)
+    }
     renderer.render(scene,camera)
+    if(clip)renderer.setScissorTest(false)
   }
   let aspect=1,scale=1,first=true,leftIndex=12
   function resize(squareSize=0){
@@ -752,7 +761,7 @@ export async function createRig(canvas,progress=()=>{}){
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     render()
   }
-  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true){
+  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null){
     const landmarks=face?.faceLandmarks?.[0]
     const hasFace=[33,263,234,454].every(i=>finite(landmarks?.[i]))
     const visible=i=>finite(pose?.[i])&&(pose[i].visibility??1)>.4
@@ -955,7 +964,7 @@ export async function createRig(canvas,progress=()=>{}){
       animateHand(side,tracked,state)
     }
     first=false
-    render()
+    render(clip)
     return true
   }
   resize()

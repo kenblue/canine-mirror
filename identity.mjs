@@ -47,7 +47,9 @@ export function validSample(v){
   return v?.length===128&&v.every(Number.isFinite)&&v.some(x=>x!==0)
 }
 export async function loadOwnerMatcher(){
-  const response=await fetch('./owner-profile',{cache:'no-store',headers:{'X-Canine-Mirror':'owner'}})
+  const response=location.hostname.endsWith('.github.io')
+    ?await fetch('./owner-v1.json?v=15')
+    :await fetch('./owner-profile',{cache:'no-store',headers:{'X-Canine-Mirror':'owner'}})
   if(!response.ok)throw Error('Missing local profile')
   const {version,samples}=await response.json()
   if(version!==1||!Array.isArray(samples)||!samples.length||samples.length>5||!samples.every(validSample)){

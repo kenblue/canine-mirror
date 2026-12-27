@@ -1,4 +1,4 @@
-// Run only against the private loopback server. No screenshots or samples saved.
+// Test both the local server and the static Pages build without sending images over the network.
 import {chromium} from 'playwright-core'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
@@ -6,12 +6,14 @@ import {once} from 'node:events'
 const portrait=process.argv[2]
 if(!portrait)throw Error('请指定本人正面单人照的路径')
 const other=process.argv[3]||'.npm-cache/holistic-test.jpg'
-const images=[portrait,other,...process.argv.slice(4)].map(path=>readFileSync(path).toString('base64'))
+const angles=process.argv.slice(4).filter(arg=>arg!=='--pages-build')
+const images=[portrait,other,...angles].map(path=>readFileSync(path).toString('base64'))
 process.env.MIRROR_PORT='0'
 const {server}=await import('./server.mjs')
 if(!server.listening)await once(server,'listening')
 server.unref()
-const origin='https://127.0.0.1:'+server.address().port+'/'
+const pages=process.argv.includes('--pages-build')
+const origin=pages?'https://kenblue.github.io/canine-mirror/':'https://127.0.0.1:'+server.address().port+'/'
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',
   args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']})
 try{
@@ -27,7 +29,11 @@ try{
       return route.abort()
     }
     requests.push(url.slice(origin.length))
-    if(missing&&url===origin+'owner-profile')return route.fulfill({status:404,body:''})
+    if(missing&&url.startsWith(origin+'owner-'))return route.fulfill({status:404,body:''})
+    if(pages){
+      const file=new URL(url).pathname.slice('/canine-mirror/'.length)||'index.html'
+      return route.fulfill({path:'docs/'+file,contentType:file.endsWith('.mjs')?'text/javascript':undefined})
+    }
     return route.continue()
   })
   await page.goto(origin)
@@ -114,7 +120,7 @@ try{
   await page.waitForSelector('#settings:visible',{timeout:90000})
   await page.click('#settings')
   assert.equal(await page.getAttribute('#owner','aria-pressed'),'false')
-  assert.ok(!requests.some(path=>path.includes('face-api')||path==='owner-profile'))
+  assert.ok(!requests.some(path=>path.includes('face-api')||path.startsWith('owner-')))
   await page.click('#owner')
   assert.equal(await page.getAttribute('#owner','aria-pressed'),'true')
   assert.equal(await page.locator('dialog[open]').count(),0)
