@@ -1,4 +1,4 @@
-import {createRig,downloadModel} from './rig.mjs?v=13'
+import {createRig,downloadModel} from './rig.mjs?v=14'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -11,9 +11,10 @@ const lockFront=get('lockFront')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
-const settings=get('settings')
+const settings=get('settings'),square=get('square')
 const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode')]
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
+frame.width=frame.height=0
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
 let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
 let maskData,filter,fillScene
@@ -22,12 +23,22 @@ let facing='user',noticeTimer
 let trackArms=true,trackHands=true
 
 function resize(){
-  rig?.resize()
+  const squareSize=stage.classList.contains('square')?Math.min(video.videoWidth,video.videoHeight,1280):0
+  rig?.resize(squareSize)
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
   overlay.width=background.width=Math.round(avatar.width*factor)
   overlay.height=background.height=Math.round(avatar.height*factor)
   fillScene=null
-  if(!live)rig?.preview()
+  if(live){
+    get('photo').disabled=true
+    rig.clear()
+  }else rig?.preview()
+}
+function updateFraming(){
+  const enabled=facing==='user'&&square.getAttribute('aria-pressed')==='true'
+  if(stage.classList.contains('square')===enabled)return
+  stage.classList.toggle('square',enabled)
+  resize()
 }
 function progress(label,percent){
   const text=label+' '+percent+'%'
@@ -55,6 +66,13 @@ async function loadTracker(current){
     minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.62
   })
 }
+async function prepareTracker(current){
+  loading??=loadTracker(current).catch(error=>{loading=null;throw error})
+  const next=await loading
+  if(current!==session)return false
+  tracker=next
+  return true
+}
 function updateOverlay(){
   const show=settings.getAttribute('aria-expanded')==='true'&&points.getAttribute('aria-pressed')==='true'
   overlay.hidden=expressions.hidden=!show
@@ -64,9 +82,15 @@ function updateOverlay(){
 function showSettings(open){
   settings.setAttribute('aria-expanded',String(open))
   for(const element of menuControls)element.hidden=!open
+  square.hidden=!open||facing!=='user'
   updateOverlay()
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
+square.onclick=()=>{
+  if(!live||facing!=='user')return
+  square.setAttribute('aria-pressed',String(square.getAttribute('aria-pressed')!=='true'))
+  updateFraming()
+}
 points.onclick=()=>{
   points.setAttribute('aria-pressed',String(points.getAttribute('aria-pressed')!=='true'))
   updateOverlay()
@@ -105,6 +129,8 @@ function stop(){
   session++
   releaseCamera()
   stage.classList.remove('rear')
+  const wasSquare=stage.classList.contains('square')
+  stage.classList.remove('square')
   controls.hidden=true
   points.setAttribute('aria-pressed','false')
   showSettings(false)
@@ -113,7 +139,8 @@ function stop(){
   start.disabled=false
   start.textContent='开启前置摄像头'
   status.textContent='预览'
-  rig?.preview()
+  if(wasSquare)resize()
+  else rig?.preview()
 }
 function fail(error){
   console.error(error)
@@ -123,7 +150,8 @@ function fail(error){
 }
 async function openCamera(target,current,strict=false,oldId){
   const camera=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-    facingMode:strict?{exact:target}:target,width:{ideal:960},height:{ideal:1280}
+    facingMode:strict?{exact:target}:target,width:{ideal:960},height:{ideal:1280},
+    ...(target==='user'?{resizeMode:{ideal:'none'}}:{})
   }})
   const track=camera.getVideoTracks()[0]
   const {facingMode,deviceId}=track.getSettings()
@@ -146,6 +174,7 @@ async function openCamera(target,current,strict=false,oldId){
   return true
 }
 function resumeCamera(){
+  updateFraming()
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
   controls.hidden=false
@@ -164,9 +193,7 @@ start.onclick=async()=>{
   try{
     if(!await openCamera('user',current))return
     status.textContent='准备跟踪模型'
-    loading??=loadTracker(current).catch(error=>{loading=null;throw error})
-    tracker=await loading
-    if(current!==session)return
+    if(!await prepareTracker(current))return
     resumeCamera()
   }catch(error){if(current===session)fail(error)}
 }
@@ -251,7 +278,8 @@ function drawBackground(box,result){
   if(studio||!person)return
   updateMask(person)
   ctx.clearRect(0,0,background.width,background.height)
-  ctx.drawImage(frame,...box)
+  // Keep camera detail in the square output while tracking on the smaller frame.
+  ctx.drawImage(stage.classList.contains('square')?video:frame,...box)
   ctx.globalCompositeOperation='destination-out'
   ctx.drawImage(mask,...box)
   eraseHands(result,box)
@@ -344,16 +372,28 @@ function tick(){
   if(video.currentTime===lastTime||video.readyState<2)return
   lastTime=video.currentTime
   try{
-    const now=performance.now()
     const ratio=video.videoWidth/video.videoHeight
     const width=Math.round(640*Math.min(1,ratio)),height=Math.round(640/Math.max(1,ratio))
     if(frame.width!==width||frame.height!==height){
+      // Holistic's segmentation history requires identical input dimensions.
+      // A viewfinder toggle alone never changes the tracking input.
+      const changed=frame.width>0
       frame.width=width
       frame.height=height
+      if(stage.classList.contains('square'))resize()
       filter=createTrackingFilter()
       fillScene=null
       rig.clear()
+      if(changed&&tracker){
+        tracker.close()
+        tracker=loading=null
+        get('photo').disabled=true
+        const current=session
+        prepareTracker(current).catch(error=>{if(current===session)fail(error)})
+      }
     }
+    if(!tracker)return
+    const now=performance.now()
     input.drawImage(video,0,0,frame.width,frame.height)
     const crop=Math.max(1,background.width/background.height/ratio)
     const w=background.height*crop*ratio,h=background.height*crop

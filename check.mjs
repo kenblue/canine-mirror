@@ -78,7 +78,7 @@ try{
      if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
    }).observe(document,{childList:true,subtree:true})
  })
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=13':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=14':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  const progress=await page.evaluate(()=>window.statusLog)
  for(const stage of ['模型加载中','解析模型','加载贴图']){
@@ -269,7 +269,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=13')
+   const {createRig}=await import('./rig.mjs?v=14')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -642,6 +642,7 @@ try{
        window.lenses.push(facing)
        if(window.missingRear&&facing==='environment')throw new DOMException('No rear camera','NotFoundError')
        if(window.delayCamera)await new Promise(resolve=>window.finishOpen=resolve)
+       input.width=window.squareSource?img.height:img.width
        const stream=input.captureStream(15)
        window.cameras.push(stream)
        const track=stream.getVideoTracks()[0]
@@ -649,7 +650,14 @@ try{
        track.getSettings=()=>({...settings(),facingMode:facing,deviceId:facing})
        function draw(){
          if(!stream.active)return
-         if(window.cropSample){
+         if(window.squareSource){
+           // Mark all four edges of a square camera frame.
+           ctx.fillStyle='#00ff00'
+           ctx.fillRect(0,0,input.width,input.height)
+           ctx.drawImage(img,(input.width-img.width)/2,0)
+           ctx.fillRect(0,0,input.width,16)
+           ctx.fillRect(0,input.height-16,input.width,16)
+         }else if(window.cropSample){
            ctx.drawImage(img,55,0,402,630,0,0,input.width,input.height)
          }else ctx.drawImage(img,0,0)
          requestAnimationFrame(draw)
@@ -690,7 +698,7 @@ try{
    assert.ok(await page.evaluate(()=>window.statusLog.includes('加载跟踪模型 100%')))
    const checkMenu=async open=>{
      assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
-     for(const id of ['status','flip','points','arms','hands','lockFront','mode']){
+     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square']){
        assert.equal(await page.isVisible('#'+id),open,id)
      }
      assert.ok(await page.isVisible('#photo'))
@@ -729,6 +737,8 @@ try{
      assert.equal(await page.isDisabled('#hands'),!arms)
      assert.equal(await page.innerText('#flip'),rear?'切到前置':'切到后置')
      assert.equal(await page.getAttribute('#points','aria-pressed'),'true')
+     assert.equal(await page.isVisible('#square'),!rear)
+     if(rear)assert.ok(await page.evaluate(()=>!document.querySelector('main').classList.contains('square')))
      const {mirrors,active,lens}=await page.evaluate(()=>({
        mirrors:[...document.querySelectorAll('main canvas,video')].map(el=>getComputedStyle(el).transform!=='none'),
        active:window.cameras.filter(s=>s.active).length,
@@ -776,6 +786,47 @@ try{
    await page.click('#flip')
    await checkLens(false)
    assert.deepEqual(await page.evaluate(()=>window.lenses),['user','environment','user'])
+   const checkSquare=async()=>{
+     await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('main').classList.contains('square'))
+     const view=await page.evaluate(()=>{
+       const video=document.querySelector('video')
+       const size=Math.min(video.videoWidth,video.videoHeight,1280)
+       const layers=[...document.querySelectorAll('#viewfinder canvas')].map(c=>{
+         const {width,height,x,y}=c.getBoundingClientRect()
+         return [width,height,x,y,c.width,c.height]
+       })
+       return {size,layers}
+     })
+     const {width,height}=page.viewportSize()
+     const side=Math.min(width,height)
+     for(const layer of view.layers){
+       assert.deepEqual(layer.slice(0,4),[side,side,(width-side)/2,(height-side)/2])
+       assert.equal(layer[4],layer[5])
+     }
+     assert.equal(view.layers[1][4],view.size)
+     return view.size
+   }
+   await page.click('#square')
+   const size=await checkSquare()
+   await page.screenshot({path:'square-points.png'})
+   await page.click('#settings')
+   await checkMenu(false)
+   await page.screenshot({path:'square.png'})
+   const [squarePhoto]=await Promise.all([page.waitForEvent('download'),page.click('#photo')])
+   const png=readFileSync(await squarePhoto.path())
+   assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[size,size])
+   assert.equal(await page.evaluate(()=>window.photoDirection),-1)
+   assert.deepEqual(await page.evaluate(()=>window.lenses),['user','environment','user'])
+   await page.click('#settings')
+   await page.click('#flip')
+   await checkLens(true)
+   await page.click('#flip')
+   await checkLens(false)
+   await checkSquare()
+   await page.click('#square')
+   await page.waitForFunction(()=>!document.querySelector('#photo').disabled)
+   assert.ok(await page.evaluate(()=>document.querySelector('#avatar').clientHeight>document.querySelector('#avatar').clientWidth))
+   console.log('Square framing, mirrored PNG, toggle and lens switching OK')
    await page.evaluate(()=>window.missingRear=true)
    await page.click('#flip')
    await page.waitForSelector('#notice:visible')
@@ -834,12 +885,27 @@ try{
    assert.ok(await page.isHidden('#points'))
    assert.ok(await page.isHidden('#flip'))
    assert.ok(await page.evaluate(()=>document.querySelector('video').srcObject===null))
+   await page.evaluate(()=>{window.squareSource=true})
    await page.click('#start')
    await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('#status').textContent.includes('双手'))
    await checkMenu(false)
    await page.click('#settings')
    assert.equal(await page.getAttribute('#points','aria-pressed'),'false')
    assert.equal(await page.innerText('#flip'),'切到后置')
+   await page.click('#mode')
+   await page.click('#points')
+   await page.click('#square')
+   assert.equal(await checkSquare(),1000)
+   await page.waitForFunction(()=>document.querySelector('#background').getContext('2d').getImageData(0,0,1,1).data[3]===255)
+   const edges=await page.evaluate(()=>{
+     const canvas=document.querySelector('#background')
+     const ctx=canvas.getContext('2d')
+     const mid=canvas.width/2,end=canvas.width-3
+     return [[mid,3],[mid,end],[3,mid],[end,mid]].map(([x,y])=>[...ctx.getImageData(x,y,1,1).data])
+   })
+   assert.ok(edges.every(([r,g,b])=>g>200&&r<40&&b<40),JSON.stringify(edges))
+   await page.screenshot({path:'square-native.png'})
+   await page.click('#square')
    await page.evaluate(()=>window.delayCamera=true)
    await page.click('#flip')
    await page.waitForFunction(()=>!!window.finishOpen)

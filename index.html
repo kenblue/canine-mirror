@@ -5,18 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <main>
+<div id="viewfinder">
 <video playsinline muted></video>
 <canvas id="background"></canvas>
 <canvas id="avatar"></canvas>
 <canvas id="landmarks" aria-hidden="true" hidden></canvas>
+</div>
 <header><div class="brand"><svg viewBox="0 0 32 32" fill="currentColor"><ellipse cx="5" cy="13" rx="4" ry="5" transform="rotate(-25 5 13)"/><ellipse cx="12" cy="6" rx="4" ry="5"/><ellipse cx="21" cy="6" rx="4" ry="5"/><ellipse cx="27" cy="14" rx="4" ry="5"/><path d="M16 13C11 13 10 18 6 22C1 29 9 33 16 29C23 33 31 29 26 22C22 18 21 13 16 13Z"/></svg>兽镜 <span>CANINE MIRROR</span></div><div id="status" role="status">模型加载中 0%</div></header>
 <button id="flip" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-5v5h-5m5 5a9 9 0 0 1-16 4l-2-3m0 5v-5h5"/><circle cx="12" cy="12" r="2.5"/></svg><span>切到后置</span></button>
 <button id="points" class="toggle" aria-pressed="false" aria-controls="landmarks expressions" title="在相机原图上查看关键点" hidden>关键点<span></span></button>
 <button id="arms" class="toggle" aria-pressed="true" aria-label="跟踪手臂和手" title="跟踪双臂、手掌和手指" hidden>手臂和手<span></span></button>
+<button id="square" class="toggle" aria-pressed="false" aria-label="前置正方形画面" title="前置预览和照片使用正方形画幅" hidden>正方形<span></span></button>
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
 <button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <div id="notice" role="status" hidden></div>
@@ -25,7 +28,7 @@
 <footer hidden>
 <button id="mode" hidden>切换到影棚</button>
 <button id="photo" aria-label="拍照"></button>
-<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands lockFront mode">
+<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square lockFront mode">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
 <path d="M10 2h4l.5 2.5 2 .85 2.15-1.4 2.8 2.8-1.4 2.15.85 2 2.1.5v3.2l-2.1.5-.85 2 1.4 2.15-2.8 2.8-2.15-1.4-2 .85L14 22h-4l-.5-2.5-2-.85-2.15 1.4-2.8-2.8 1.4-2.15-.85-2L1 12.6V9.4l2.1-.5.85-2-1.4-2.15 2.8-2.8 2.15 1.4 2-.85Z"/>
 <circle cx="12" cy="12" r="3.6"/>
@@ -33,5 +36,5 @@
 </button>
 </footer>
 </main>
-<script type="module" src="main.mjs?v=13"></script>
+<script type="module" src="main.mjs?v=14"></script>
 </body></html>

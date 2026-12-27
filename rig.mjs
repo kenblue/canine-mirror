@@ -360,11 +360,16 @@ export async function createRig(canvas,progress=()=>{}){
     renderer.render(scene,camera)
   }
   let aspect=1,scale=1,first=true,leftIndex=12
-  function resize(){
+  function resize(squareSize=0){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
     aspect=width/height
-    renderer.setPixelRatio(Math.min(devicePixelRatio,1.5,1280/Math.max(width,height)))
-    renderer.setSize(width,height,false)
+    if(squareSize){
+      renderer.setPixelRatio(1)
+      renderer.setSize(squareSize,squareSize,false)
+    }else{
+      renderer.setPixelRatio(Math.min(devicePixelRatio,1.5,1280/Math.max(width,height)))
+      renderer.setSize(width,height,false)
+    }
     camera.left=-aspect/2;camera.right=aspect/2
     camera.top=.5;camera.bottom=-.5
     camera.updateProjectionMatrix()
