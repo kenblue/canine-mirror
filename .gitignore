@@ -1,5 +1,6 @@
 /node_modules/
 .npm-cache/
+/.private/
 *.png
 *.log
 .env*

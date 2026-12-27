@@ -22,8 +22,19 @@ export const server=https.createServer({key:cert.private,cert:cert.cert},(req,re
   const url=req.url.split('?')[0].slice(1)
   if(!url.startsWith(key))return res.writeHead(404).end()
   const path=url.slice(key.length)||'index.html'
+  // Private data is outside the build manifest. Only the same-origin app on
+  // loopback or the current unguessable LAN link can request a reference.
+  if(path==='owner-profile'){
+    const file=new URL('.private/owner-v1.json',import.meta.url)
+    if(req.method!=='GET'||req.headers['x-canine-mirror']!=='owner'||
+      (req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')||
+      !existsSync(file))return res.writeHead(404).end()
+    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'private, no-store',
+      'Cross-Origin-Resource-Policy':'same-origin','X-Content-Type-Options':'nosniff'})
+    return createReadStream(file).pipe(res)
+  }
   if(!files.has(path)||!existsSync(new URL(path,import.meta.url)))return res.writeHead(404).end()
   res.writeHead(200,{'Content-Type':types[path.split('.').pop()]||'application/octet-stream','Cache-Control':'no-cache'})
   createReadStream(new URL(path,import.meta.url)).pipe(res)
-}).listen(port,host,()=>console.log('https://'+host+':'+port+'/'+key))
+}).listen(port,host,()=>console.log('https://'+host+':'+server.address().port+'/'+key))
 

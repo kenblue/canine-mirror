@@ -78,7 +78,7 @@ try{
      if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
    }).observe(document,{childList:true,subtree:true})
  })
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=14':'https://127.0.0.1:8444/')
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=15':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
  const progress=await page.evaluate(()=>window.statusLog)
  for(const stage of ['模型加载中','解析模型','加载贴图']){
@@ -269,7 +269,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=14')
+   const {createRig}=await import('./rig.mjs?v=15')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -698,7 +698,7 @@ try{
    assert.ok(await page.evaluate(()=>window.statusLog.includes('加载跟踪模型 100%')))
    const checkMenu=async open=>{
      assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
-     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square']){
+     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','owner']){
        assert.equal(await page.isVisible('#'+id),open,id)
      }
      assert.ok(await page.isVisible('#photo'))

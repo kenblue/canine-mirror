@@ -1,4 +1,5 @@
-import {createRig,downloadModel} from './rig.mjs?v=14'
+import {createRig,downloadModel} from './rig.mjs?v=15'
+import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -12,7 +13,11 @@ const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('ava
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
 const settings=get('settings'),square=get('square')
-const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode')]
+const owner=get('owner')
+const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner]
+const subject=document.createElement('canvas'),subjectCtx=subject.getContext('2d')
+const snapshot=document.createElement('canvas'),snap=snapshot.getContext('2d')
+let ownerOnly=false,match,ownerStatus,checking=false,revision=0,ownerRequest
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
 frame.width=frame.height=0
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
@@ -23,6 +28,7 @@ let facing='user',noticeTimer
 let trackArms=true,trackHands=true
 
 function resize(){
+  revision++
   const squareSize=stage.classList.contains('square')?Math.min(video.videoWidth,video.videoHeight,1280):0
   rig?.resize(squareSize)
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
@@ -30,8 +36,8 @@ function resize(){
   overlay.height=background.height=Math.round(avatar.height*factor)
   fillScene=null
   if(live){
-    get('photo').disabled=true
-    rig.clear()
+    resetSubject()
+    match?.reset()
   }else rig?.preview()
 }
 function updateFraming(){
@@ -86,6 +92,33 @@ function showSettings(open){
   updateOverlay()
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
+function resetSubject(){
+  filter=createTrackingFilter()
+  fillScene=null
+  rig.clear()
+  get('photo').disabled=true
+  updateOverlay()
+}
+function prepareOwner(){
+  revision++
+  match=ownerRequest=null
+  if(!ownerOnly)return
+  ownerStatus='准备人脸比对…'
+  const current=ownerRequest=loadOwnerMatcher()
+  current.then(select=>{
+    if(current===ownerRequest)match=select
+  }).catch(()=>{
+    if(current===ownerRequest)ownerStatus='本人资料不可用'
+  })
+}
+owner.onclick=()=>{
+  if(!live)return
+  ownerOnly=!ownerOnly
+  owner.setAttribute('aria-pressed',String(ownerOnly))
+  resetSubject()
+  ctx.clearRect(0,0,background.width,background.height)
+  prepareOwner()
+}
 square.onclick=()=>{
   if(!live||facing!=='user')return
   square.setAttribute('aria-pressed',String(square.getAttribute('aria-pressed')!=='true'))
@@ -107,6 +140,9 @@ handSwitch.onclick=()=>{
   handSwitch.setAttribute('aria-pressed',String(trackHands))
 }
 function releaseCamera(){
+  revision++
+  match=ownerRequest=null
+  snapshot.width=subject.width=0
   live=false
   if(request!=null){
     if(videoCallback)video.cancelVideoFrameCallback(request)
@@ -175,6 +211,7 @@ async function openCamera(target,current,strict=false,oldId){
 }
 function resumeCamera(){
   updateFraming()
+  prepareOwner()
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
   controls.hidden=false
@@ -273,17 +310,24 @@ function eraseHands(result,[x,y,w,h]){
   }
 }
 
-function drawBackground(box,result){
+function drawBackground(box,result,clip){
   const person=result.poseSegmentationMasks?.[0]
-  if(studio||!person)return
-  updateMask(person)
+  if(studio)return
   ctx.clearRect(0,0,background.width,background.height)
   // Keep camera detail in the square output while tracking on the smaller frame.
-  ctx.drawImage(stage.classList.contains('square')?video:frame,...box)
+  ctx.drawImage(backgroundSource(),...box)
+  if(!person)return
+  updateMask(person)
+  ctx.save()
+  if(clip){
+    ctx.beginPath()
+    ctx.rect(clip.left*background.width,0,(clip.right-clip.left)*background.width,background.height)
+    ctx.clip()
+  }
   ctx.globalCompositeOperation='destination-out'
   ctx.drawImage(mask,...box)
   eraseHands(result,box)
-  ctx.globalCompositeOperation='source-over'
+  ctx.restore()
   fillScene??=createSceneFill(background.width,background.height)
   fillScene(ctx)
 }
@@ -353,23 +397,44 @@ function drawPoints([x,y,w,h],result,pose,hands,rendered){
   expressions.textContent=Number.isFinite(scores.jawOpen)?
     '眨眼 '+percent('eyeBlinkLeft','eyeBlinkRight')+'    张嘴 '+percent('jawOpen')+'    微笑 '+percent('mouthSmileLeft','mouthSmileRight'):'请正对镜头，让脸和双肩入镜'
 }
-function renderFrame(result,ratio,crop,box,now){
+function renderFrame(result,ratio,crop,box,now,clip){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
-  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms)
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip)
   if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
   get('photo').disabled=!rendered
-  drawBackground(box,result)
+  drawBackground(box,result,clip)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
   const fullBody=[23,24,25,26,27,28].every(i=>pose?.[i]?.visibility>.4&&pose[i].y<=1&&pose[i].y>=0)
-  const label=(face?.length?(body?(fullBody?'全身':'脸和双肩'):'请露出双肩'):'请对准面部')+
+  const label=(ownerOnly?'本人 · ':'')+(face?.length?(body?(fullBody?'全身':'脸和双肩'):'请露出双肩'):'请对准面部')+
     (trackArms&&trackHands?' · '+['未见手','单手','双手'][hands.landmarks.length]:'')
   if(status.textContent!==label)status.textContent=label
 }
-function tick(){
+function backgroundSource(){
+  if(!stage.classList.contains('square'))return frame
+  return ownerOnly?snapshot:video
+}
+function noOwner(box,label){
+  if(!get('photo').disabled)resetSubject()
+  if(!studio)ctx.drawImage(backgroundSource(),...box)
+  if(status.textContent!==label)status.textContent=label
+}
+function isolate(zone){
+  if(zone.left===0&&zone.right===1)return frame
+  if(subject.width!==frame.width||subject.height!==frame.height){
+    subject.width=frame.width
+    subject.height=frame.height
+  }
+  const x=Math.round(zone.left*frame.width),w=Math.round(zone.right*frame.width)-x
+  subjectCtx.fillStyle='#777'
+  subjectCtx.fillRect(0,0,frame.width,frame.height)
+  subjectCtx.drawImage(frame,x,0,w,frame.height,x,0,w,frame.height)
+  return subject
+}
+async function tick(){
   if(!live)return
   request=videoCallback?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick)
-  if(video.currentTime===lastTime||video.readyState<2)return
+  if(checking||video.currentTime===lastTime||video.readyState<2)return
   lastTime=video.currentTime
   try{
     const ratio=video.videoWidth/video.videoHeight
@@ -385,6 +450,7 @@ function tick(){
       fillScene=null
       rig.clear()
       if(changed&&tracker){
+        prepareOwner()
         tracker.close()
         tracker=loading=null
         get('photo').disabled=true
@@ -398,8 +464,51 @@ function tick(){
     const crop=Math.max(1,background.width/background.height/ratio)
     const w=background.height*crop*ratio,h=background.height*crop
     const box=[(background.width-w)/2,(background.height-h)/2,w,h]
+    let zone,clip
+    if(ownerOnly){
+      // Both the background and the masked Holistic input must depict the
+      // frame that was verified, even if the camera advances during inference.
+      if(stage.classList.contains('square')){
+        if(snapshot.width!==video.videoWidth||snapshot.height!==video.videoHeight){
+          snapshot.width=video.videoWidth
+          snapshot.height=video.videoHeight
+        }
+        snap.drawImage(video,0,0)
+      }
+      if(!match)return noOwner(box,ownerStatus)
+      const current=revision
+      checking=true
+      try{
+        zone=await match(frame,now)
+      }catch{
+        if(current===revision){
+          match=null
+          ownerStatus='比对失败，请重试'
+        }
+      }finally{checking=false}
+      if(current!==revision||!live){
+        match?.reset()
+        return
+      }
+      if(!zone)return noOwner(box,match?'等待本人入镜':ownerStatus)
+      const project=x=>(box[0]+x*w)/background.width
+      const y=(box[1]+zone.y*h)/background.height
+      if(project(zone.x)<0||project(zone.x)>1||y<0||y>1){
+        match.reset()
+        return noOwner(box,'请移到画面内')
+      }
+      if(zone.left>0||zone.right<1){
+        clip={left:Math.max(0,project(zone.left)),right:Math.min(1,project(zone.right))}
+      }
+    }
     // Holistic masks are valid only inside the synchronous callback.
-    tracker.detectForVideo(frame,now,result=>renderFrame(result,ratio,crop,box,now))
+    tracker.detectForVideo(zone?isolate(zone):frame,now,result=>{
+      if(zone&&(!belongsToOwner(result,zone)||!result.poseSegmentationMasks?.[0])){
+        match.reset()
+        return noOwner(box,'请露出脸和双肩')
+      }
+      renderFrame(result,ratio,crop,box,now,clip)
+    })
   }catch(error){fail(error)}
 }
 get('photo').onclick=()=>{

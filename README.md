@@ -1,6 +1,16 @@
 # 兽镜 · Canine Mirror
 
-手机测试入口 [打开兽镜](https://kenblue.github.io/canine-mirror/?v=14)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
+公开版 [打开兽镜 V14](https://kenblue.github.io/canine-mirror/?v=14)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
+
+## 仅本人模式（本机测试版）
+
+使用本机服务打开相机，点右下角齿轮，打开「仅本人」。首次使用会加载人脸比对模型，自动使用预先准备的本人资料，无需现场录入。开关默认关闭，关闭时不读取本人资料。切换前后镜头会保留开关状态。
+
+两个人并排入镜时，网页会把匹配到的人脸与全身跟踪结果对齐，限制兽设和实景填补的范围。没有匹配、匹配不唯一、面部被遮住或两人过于接近时，兽设可能暂停显示。实景模式保留相机画面，影棚模式仍隐藏背景。只用于选择 AR 特效对象，照片也可能触发变身。
+
+本机资料位于 `.private/owner-v1.json`，只包含人脸特征。该目录已排除在 Git 和网页构建清单之外。删除此文件并刷新页面可清除本人资料。局域网测试时，持有完整测试链接的人可以访问人脸特征，请勿转发链接。GitHub Pages 不提供本机资料。
+
+如需在自己的电脑上重新生成，运行 `node prepare-owner.mjs 正脸.jpg 左侧.jpg 右侧.jpg`，可以提供同一人的 1 至 5 张单人照。运行 `node check-owner.mjs 正脸.jpg` 可用下文的 Holistic 测试图模拟双人同框。两个脚本均使用本机 Chrome 和临时的回环地址。
 
 右上角按阶段显示模型下载、解析和贴图加载进度。首次开启相机时会显示跟踪模型的下载进度。
 
@@ -55,4 +65,6 @@
 ## 依赖
 
 Three.js 0.180.0（MIT），MediaPipe Tasks Vision 0.10.22-rc.20250304（Apache 2.0）。跟踪模型使用 Google MediaPipe 的 [Holistic Landmarker float16 v1](https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/1/holistic_landmarker.task)。
+
+仅本人模式使用同一 Holistic 模型包中的 `face_detector.tflite` 定位人脸，并在浏览器中用 [@vladmandic/face-api 1.7.15](https://github.com/vladmandic/face-api) 的人脸特征模型做比对。
 
