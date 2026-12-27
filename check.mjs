@@ -71,8 +71,27 @@ try{
  page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
  page.on('console',x=>console.log(x.text().slice(0,300)))
  if(published)page.setDefaultTimeout(120000)
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=12':'https://127.0.0.1:8444/')
+ await page.addInitScript(()=>{
+   window.statusLog=[]
+   new MutationObserver(()=>{
+     const text=document.querySelector('#status')?.textContent
+     if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
+   }).observe(document,{childList:true,subtree:true})
+ })
+ await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=13':'https://127.0.0.1:8444/')
  await page.waitForSelector('#start:enabled')
+ const progress=await page.evaluate(()=>window.statusLog)
+ for(const stage of ['模型加载中','解析模型','加载贴图']){
+   const values=progress.filter(s=>s.startsWith(stage)).map(s=>parseInt(s.slice(stage.length)))
+   console.log(stage,values.length,values[0],values.at(-1))
+   assert.equal(values[0],0,stage)
+   assert.equal(values.at(-1),100,stage)
+   assert.ok(values.every((n,i)=>i===0||n>=values[i-1]),stage)
+ }
+ assert.equal(await page.innerText('#status'),'预览')
+ assert.ok(await page.isHidden('#settings'))
+ assert.equal(await page.locator('#stop').count(),0)
+ console.log('Model, mesh and texture progress complete')
  await page.evaluate(async()=>{
    const {createSceneFill}=await import('./background.mjs?v=4')
    const canvas=document.createElement('canvas')
@@ -250,7 +269,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=12')
+   const {createRig}=await import('./rig.mjs?v=13')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -668,6 +687,19 @@ try{
    for(const hand of ['left','right','leftWorld','rightWorld'])assert.equal(observed[hand],21,hand)
    assert.equal(observed.expressions,52)
    assert.ok(Number.isFinite(observed.jaw)&&observed.mask>0)
+   assert.ok(await page.evaluate(()=>window.statusLog.includes('加载跟踪模型 100%')))
+   const checkMenu=async open=>{
+     assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
+     for(const id of ['status','flip','points','arms','hands','lockFront','mode']){
+       assert.equal(await page.isVisible('#'+id),open,id)
+     }
+     assert.ok(await page.isVisible('#photo'))
+     assert.ok(await page.isVisible('#settings'))
+   }
+   await checkMenu(false)
+   await page.screenshot({path:'ar-clean.png'})
+   await page.click('#settings')
+   await checkMenu(true)
    assert.match(await page.innerText('#status'),/双手/)
    await page.evaluate(()=>{
      const bg=document.querySelector('#background')
@@ -681,6 +713,13 @@ try{
    assert.ok(await page.isVisible('#landmarks'))
    assert.ok(!/NaN/.test(await page.innerText('#expressions')))
    await page.screenshot({path:'holistic-points.png'})
+   await page.click('#settings')
+   await checkMenu(false)
+   assert.ok(await page.isHidden('#landmarks'))
+   assert.ok(await page.isHidden('#expressions'))
+   await page.click('#settings')
+   await checkMenu(true)
+   assert.ok(await page.isVisible('#landmarks'))
    const checkLens=async (rear,arms=true,hands=arms)=>{
      await page.waitForFunction(([rear,hands])=>!document.querySelector('#flip').disabled&&
        document.querySelector('main').classList.contains('rear')===rear&&
@@ -791,18 +830,20 @@ try{
    await page.click('#flip')
    await page.waitForFunction(()=>!document.querySelector('#flip').disabled&&document.querySelector('main').classList.contains('rear'))
    assert.equal(await page.innerText('#mode'),'切换到实景')
-   await page.click('#stop')
+   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
    assert.ok(await page.isHidden('#points'))
    assert.ok(await page.isHidden('#flip'))
    assert.ok(await page.evaluate(()=>document.querySelector('video').srcObject===null))
    await page.click('#start')
    await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('#status').textContent.includes('双手'))
+   await checkMenu(false)
+   await page.click('#settings')
    assert.equal(await page.getAttribute('#points','aria-pressed'),'false')
    assert.equal(await page.innerText('#flip'),'切到后置')
    await page.evaluate(()=>window.delayCamera=true)
    await page.click('#flip')
    await page.waitForFunction(()=>!!window.finishOpen)
-   await page.click('#stop')
+   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
    await page.evaluate(()=>window.finishOpen())
    await page.waitForFunction(()=>window.cameras.every(s=>!s.active))
    assert.ok(await page.isHidden('#flip'))
@@ -812,7 +853,7 @@ try{
    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('请对准面部'))
    assert.ok(await page.isDisabled('#photo'))
    await page.screenshot({path:new URL('live.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
-   await page.click('#stop',{timeout:2000})
+   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
    if(await page.evaluate(()=>document.querySelector('video').srcObject!==null))throw Error('camera not stopped')
  }
  assert.deepEqual(errors,[])

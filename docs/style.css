@@ -10,7 +10,7 @@ header{top:0;padding:calc(20px + env(safe-area-inset-top)) clamp(16px,5vw,50px);
 .brand{display:flex;gap:9px;align-items:center;font-size:22px;font-weight:850}
 .brand span{font-size:11px;letter-spacing:2px;font-weight:600}
 svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
-#status{font-size:13px;padding:8px 13px;background:#17132985;border-radius:30px;backdrop-filter:blur(12px)}
+#status{font-size:13px;padding:8px 13px;background:#17132985;border-radius:30px;backdrop-filter:blur(12px);font-variant-numeric:tabular-nums;white-space:nowrap}
 #status:before{content:"";display:inline-block;width:7px;height:7px;background:#dcff80;border-radius:100%;margin-right:7px}
 #landmarks{pointer-events:none}
 #flip,.toggle,#expressions,#notice{position:absolute;z-index:1;font-size:13px;background:#141126bd;backdrop-filter:blur(12px);border-radius:24px}
@@ -36,10 +36,16 @@ button:active{transform:scale(.96)}
 #start{background:#dcff80;color:#191c12;width:min(340px,92%);font-size:17px}
 button:disabled{opacity:.65}
 small{margin-top:12px;color:#ccc9d9}
-footer{gap:clamp(12px,6vw,48px);font-size:14px}
-footer button{min-width:105px;padding:13px 10px}
-#photo{min-width:0;width:66px;height:66px;border:4px solid white;background:white;box-shadow:inset 0 0 0 4px #242136}
+footer{font-size:14px}
+#mode,#settings{position:absolute}
+#mode{left:clamp(12px,5vw,50px);padding:13px 10px}
+#settings{right:clamp(16px,5vw,50px);width:44px;height:44px;padding:0;display:grid;place-items:center;background:#141126a6}
+#settings svg{width:23px;transform:none;color:inherit}
+#settings[aria-expanded=true]{color:#dcff80}
+#photo{width:66px;height:66px;border:4px solid white;background:white;box-shadow:inset 0 0 0 4px #242136}
 [hidden],.toggle[hidden],#flip[hidden]{display:none}
 @media(max-width:480px){.brand span{display:none}}
+@media(max-width:360px){#status{font-size:12px;padding:8px 9px}#mode{font-size:12px;padding:13px 8px}}
+@media(orientation:landscape){#settings{right:max(5vw,env(safe-area-inset-right))}#mode{left:max(5vw,env(safe-area-inset-left))}}
 @media(max-height:540px){h1,small{display:none}p{margin-bottom:10px}section,footer{bottom:12px}}
 

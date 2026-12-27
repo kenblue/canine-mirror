@@ -1,4 +1,4 @@
-import {createRig} from './rig.mjs?v=12'
+import {createRig,downloadModel} from './rig.mjs?v=13'
 import {createTrackingFilter} from './tracking.mjs?v=6'
 import {createSceneFill} from './background.mjs?v=4'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
@@ -11,7 +11,8 @@ const lockFront=get('lockFront')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
-const liveControls=[controls,points,arms,handSwitch,flip,lockFront]
+const settings=get('settings')
+const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode')]
 const frame=document.createElement('canvas'),input=frame.getContext('2d')
 const mask=document.createElement('canvas'),alpha=mask.getContext('2d')
 let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,session=0
@@ -28,9 +29,13 @@ function resize(){
   fillScene=null
   if(!live)rig?.preview()
 }
+function progress(label,percent){
+  const text=label+' '+percent+'%'
+  if(status.textContent!==text)status.textContent=text
+}
 window.addEventListener('resize',resize)
 try{
-  rig=await createRig(avatar)
+  rig=await createRig(avatar,progress)
   resize()
   status.textContent='预览'
   start.disabled=false
@@ -39,21 +44,33 @@ try{
   status.textContent='加载失败'
   intro.querySelector('p').textContent='请检查浏览器的 WebGL 支持并刷新页面'
 }
-async function loadTracker(){
+async function loadTracker(current){
   const files=await FilesetResolver.forVisionTasks('./node_modules/@mediapipe/tasks-vision/wasm')
+  const model=await downloadModel('holistic_landmarker.task',13683609,percent=>{
+    if(current===session)progress('加载跟踪模型',percent)
+  })
   return HolisticLandmarker.createFromOptions(files,{
-    baseOptions:{modelAssetPath:'holistic_landmarker.task',delegate:'CPU'},
+    baseOptions:{modelAssetBuffer:model.getReader(),delegate:'CPU'},
     runningMode:'VIDEO',outputFaceBlendshapes:true,outputPoseSegmentationMasks:true,
     minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.62
   })
 }
-function showPoints(on){
-  points.setAttribute('aria-pressed',String(on))
-  overlay.hidden=expressions.hidden=!on
+function updateOverlay(){
+  const show=settings.getAttribute('aria-expanded')==='true'&&points.getAttribute('aria-pressed')==='true'
+  overlay.hidden=expressions.hidden=!show
   pen.clearRect(0,0,overlay.width,overlay.height)
   expressions.textContent=''
 }
-points.onclick=()=>showPoints(overlay.hidden)
+function showSettings(open){
+  settings.setAttribute('aria-expanded',String(open))
+  for(const element of menuControls)element.hidden=!open
+  updateOverlay()
+}
+settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
+points.onclick=()=>{
+  points.setAttribute('aria-pressed',String(points.getAttribute('aria-pressed')!=='true'))
+  updateOverlay()
+}
 lockFront.onclick=()=>lockFront.setAttribute('aria-pressed',String(lockFront.getAttribute('aria-pressed')!=='true'))
 arms.onclick=()=>{
   trackArms=!trackArms
@@ -88,8 +105,10 @@ function stop(){
   session++
   releaseCamera()
   stage.classList.remove('rear')
-  for(const element of liveControls)element.hidden=true
-  showPoints(false)
+  controls.hidden=true
+  points.setAttribute('aria-pressed','false')
+  showSettings(false)
+  status.hidden=false
   intro.hidden=false
   start.disabled=false
   start.textContent='开启前置摄像头'
@@ -129,7 +148,8 @@ async function openCamera(target,current,strict=false,oldId){
 function resumeCamera(){
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
-  for(const element of liveControls)element.hidden=false
+  controls.hidden=false
+  showSettings(settings.getAttribute('aria-expanded')==='true')
   flip.disabled=false
   get('photo').disabled=true
   intro.hidden=true
@@ -143,8 +163,8 @@ start.onclick=async()=>{
   start.textContent='准备中…'
   try{
     if(!await openCamera('user',current))return
-    status.textContent='加载跟踪模型'
-    loading??=loadTracker().catch(error=>{loading=null;throw error})
+    status.textContent='准备跟踪模型'
+    loading??=loadTracker(current).catch(error=>{loading=null;throw error})
     tracker=await loading
     if(current!==session)return
     resumeCamera()
@@ -175,8 +195,7 @@ flip.onclick=async()=>{
   }
   if(current===session)resumeCamera()
 }
-get('stop').onclick=stop
-window.addEventListener('pagehide',stop)
+window.addEventListener('pagehide',()=>{if(rig&&start.disabled)stop()})
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&rig&&start.disabled)stop()})
 get('mode').onclick=()=>{
   studio=!studio

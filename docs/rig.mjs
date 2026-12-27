@@ -173,7 +173,27 @@ function elbowSkin(bones,byName,rest,side){
   }
 }
 
-async function loadModel(data,scene){
+export async function downloadModel(url,expectedBytes,progress){
+  const response=await fetch(url)
+  if(!response.ok||!response.body)throw Error('模型下载失败')
+  // Local streaming servers may omit Content-Length. In that case use
+  // the packaged file size, counting compressed bytes before decoding.
+  const total=Number(response.headers.get('content-length'))||expectedBytes
+  let received=0
+  progress(0)
+  return response.body.pipeThrough(new TransformStream({
+    transform(chunk,controller){
+      received+=chunk.byteLength
+      progress(Math.min(99,Math.floor(received/total*100)))
+      controller.enqueue(chunk)
+    },
+    flush(){progress(100)}
+  }))
+}
+
+async function loadModel(data,scene,progress){
+  progress('解析模型',0)
+  await new Promise(resolve=>setTimeout(resolve,0))
   const view=new DataView(data), decoder=new TextDecoder()
   if(decoder.decode(new Uint8Array(data,0,4))!=='CM07')throw Error('角色数据版本不匹配')
   let offset=4
@@ -203,10 +223,7 @@ async function loadModel(data,scene){
   const pending=[]
   const loadTexture=(id,color=true)=>{
     const texture=new T.Texture()
-    pending.push(new T.ImageLoader().loadAsync(id+'.jpg').then(image=>{
-      texture.image=image
-      texture.needsUpdate=true
-    }))
+    pending.push({id,texture})
     if(color)texture.colorSpace=T.SRGBColorSpace
     return texture
   }
@@ -295,6 +312,9 @@ async function loadModel(data,scene){
       }
     }
     updateNormals()
+    progress('解析模型',Math.round(offset/data.byteLength*100))
+    // Allow the browser to paint the stage before parsing the next mesh.
+    await new Promise(resolve=>setTimeout(resolve,0))
     if(animated.length){
       // Update positions before Three.js uploads the geometry for this frame.
       root.userData.setExpression=(expression,reset=false)=>{
@@ -311,10 +331,19 @@ async function loadModel(data,scene){
     }
   }
   if(offset!==data.byteLength)throw Error('角色数据长度异常')
-  await Promise.all(pending)
+  progress('加载贴图',0)
+  await new Promise(resolve=>setTimeout(resolve,0))
+  let loaded=0
+  const loader=new T.ImageLoader()
+  await Promise.all(pending.map(async({id,texture})=>{
+    texture.image=await loader.loadAsync(id+'.jpg')
+    texture.needsUpdate=true
+    loaded++
+    progress('加载贴图',Math.round(loaded/pending.length*100))
+  }))
   return {root,rest,bones:byName,shapes,morphs,shapeLayers,elbows}
 }
-export async function createRig(canvas){
+export async function createRig(canvas,progress=()=>{}){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
   const scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,1,-1,.01,10)
   camera.position.z=4
@@ -323,10 +352,9 @@ export async function createRig(canvas){
   const rim=new T.DirectionalLight(0xa6b5ff,2.8)
   rim.position.set(1,2,-2)
   scene.add(light,rim,new T.HemisphereLight(0xfffaff,0xe0d7ff,1.65))
-  const response=await fetch('canine.bin?v=7')
-  if(!response.ok)throw Error('角色下载失败')
-  const data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene)
+  const compressed=await downloadModel('canine.bin?v=7',24950146,n=>progress('模型加载中',n))
+  const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress)
   function render(){
     for(const elbow of elbows)elbow.update()
     renderer.render(scene,camera)
