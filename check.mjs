@@ -56,6 +56,34 @@ function testHandFilter(){
  for(const p of reach.rightHandLandmarks[0])p.y=.56+3*(p.y-.56)
  const nearFilter=createTrackingFilter()
  for(let i=0;i<3;i++)assert.equal(count(nearFilter(reach,1,i*50)),i===2?1:0)
+ const depthFilter=createTrackingFilter()
+ const sampleDepth=(z,ms)=>{
+   const result=frame(null,.18)
+   const world=Array.from({length:33},()=>pt(0,0))
+   world[16].z=z
+   result.poseWorldLandmarks=[world]
+   return depthFilter(result,1,ms).pose[16].relative3D.z
+ }
+ assert.equal(sampleDepth(-.4,0),-.4)
+ assert.equal(sampleDepth(.2,40),-.4)
+ assert.equal(sampleDepth(-.4,80),-.4)
+ assert.equal(sampleDepth(.1,120),-.4)
+ assert.ok(sampleDepth(.12,160)>.07)
+ const slow=createTrackingFilter()
+ assert.equal(count(slow(frame(.15),1,0)),0)
+ assert.equal(count(slow(frame(.15),1,550)),1)
+ assert.equal(count(slow(frame(.15),1,1100)),1)
+ assert.equal(count(slow(frame(null),1,1300)),0)
+ const stalled=createTrackingFilter()
+ assert.equal(count(stalled(frame(.5),1,0)),0)
+ assert.equal(count(stalled(frame(.5),1,1450)),0)
+ assert.equal(count(stalled(frame(.5),1,3800)),1)
+ assert.equal(wrist(stalled(frame(.51),1,5200)),.51)
+ assert.equal(count(stalled(frame(.1),1,6500)),0)
+ assert.equal(count(stalled(frame(null),1,7700)),0)
+ assert.equal(count(stalled(frame(.1),1,8700)),0)
+ assert.equal(count(stalled(frame(.1),1,9700)),1)
+ assert.equal(count(stalled(frame(null),1,9900)),0)
  console.log('Chest flash, wrist mismatch, jitter, wave, dropout and genuine chest gesture OK')
 }
 testHandFilter()
@@ -64,22 +92,28 @@ const fixture=process.argv.find(arg=>arg.startsWith('--fixture='))?.slice(10)
 const published=process.argv.includes('--pages')
 const {server}=published?{}:await import('./server.mjs')
 server?.unref()
-const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+const launch=()=>chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+let browser=await launch()
 try{
- const page=await browser.newPage({viewport:{width:390,height:844},ignoreHTTPSErrors:!published})
  const errors=[]
- page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
- page.on('console',x=>console.log(x.text().slice(0,300)))
- if(published)page.setDefaultTimeout(120000)
- await page.addInitScript(()=>{
-   window.statusLog=[]
-   new MutationObserver(()=>{
-     const text=document.querySelector('#status')?.textContent
-     if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
-   }).observe(document,{childList:true,subtree:true})
- })
- await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=15':'https://127.0.0.1:8444/')
- await page.waitForSelector('#start:enabled')
+ async function openMirror(){
+   const page=await browser.newPage({viewport:{width:390,height:844},ignoreHTTPSErrors:!published})
+   page.on('pageerror',err=>{errors.push(err.message);console.error(err)})
+   page.on('console',x=>console.log(x.text().slice(0,300)))
+   // Software WebGL can queue several seconds of drawing during a motion sweep.
+   page.setDefaultTimeout(120000)
+   await page.addInitScript(()=>{
+     window.statusLog=[]
+     new MutationObserver(()=>{
+       const text=document.querySelector('#status')?.textContent
+       if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
+     }).observe(document,{childList:true,subtree:true})
+   })
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=16':'https://127.0.0.1:8444/')
+   await page.waitForSelector('#start:enabled')
+   return page
+ }
+ let page=await openMirror()
  const progress=await page.evaluate(()=>window.statusLog)
  for(const stage of ['模型加载中','解析模型','加载贴图']){
    const values=progress.filter(s=>s.startsWith(stage)).map(s=>parseInt(s.slice(stage.length)))
@@ -228,13 +262,12 @@ try{
      hands.landmarks=[screen]
      rig.update(face,pose,hands,ratio,1,ms)
      const wrist=rig.bones['hand.L'].getWorldPosition(vector())
-     const palm=wrist.clone().lerp(rig.bones['f_middle.01.L'].getWorldPosition(vector()),.55)
-     const expectedX=(screen[0].x*.45+screen[9].x*.55-.5)*ratio
-     const expectedY=.5-screen[0].y*.45-screen[9].y*.55
-     return Math.hypot(palm.x-expectedX,palm.y-expectedY)*innerHeight
+     const actual=rig.projectPoint(wrist)
+     const expectedX=(screen[0].x-.5)*ratio
+     return Math.hypot((actual.x-.5)*aspect-expectedX,actual.y-screen[0].y)*innerHeight
    }
    const errors=[update(.82,.71,0),update(.72,.63,70),update(.91,.61,140),update(.83,.7,210)]
-   console.log('Portrait palm errors in CSS px:',errors.map(e=>e.toFixed(2)))
+   console.log('Portrait wrist errors in CSS px:',errors.map(e=>e.toFixed(2)))
    if(Math.max(...errors)>10)throw Error('Palm lag or projection error')
    document.querySelector('section').hidden=true
  })
@@ -269,12 +302,12 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=15')
+   const {createRig}=await import('./rig.mjs?v=16')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
    document.querySelector('#avatar').replaceWith(canvas)
-   const {bones,update,clear}=await createRig(canvas)
+   const {bones,update,clear,projectPoint,projectedArm}=await createRig(canvas)
    const pos=name=>bones[name].getWorldPosition(new Vector3())
    const angles=()=>new Euler().setFromQuaternion(bones.Chest.getWorldQuaternion(new Quaternion()),'ZXY')
    const ratio=.75
@@ -313,7 +346,7 @@ try{
    for(let i=25;i<=32;i++)pose[i].visibility=0
    turn(-.35,.88,0)
    window.testShoulders=async()=>{
-     const {createTrackingFilter}=await import('./tracking.mjs?v=6')
+     const {createTrackingFilter}=await import('./tracking.mjs?v=7')
      const sides=['L','R']
      const joints=sides.flatMap(s=>['shoulder.','upper_arm.','forearm.'].map(n=>bones[n+s]))
      // RounderWinterpaw.fbx.meta Humanoid reference. Local rotations differ
@@ -389,30 +422,29 @@ try{
    window.testArmPath=()=>{
      const sides=['L','R']
      const errors=[]
+     turn(0,0,0)
+     const scale=bones.Hips.parent.scale.x
      for(let frame=0;frame<18;frame++){
        const angle=frame*.27
-       const coordinates=[]
        for(const side of sides){
          const s=side==='L'?-1:1,index=side==='L'?12:11
-         const shoulder=.167*s
-         const elbow=shoulder+s*(.125+.095*Math.cos(angle))
-         const y=.522+.14*Math.sin(angle)
-         const wrist=elbow-s*(.13+.065*Math.sin(angle))
-         const wy=y-.11-.045*Math.cos(angle)
-         pose[index+2]=p(elbow,y,-.11)
-         pose[index+4]=p(wrist,wy,-.22)
-         world[index+2]={x:elbow,y:y-.522,z:-.11}
-         world[index+4]={x:wrist,y:wy-.522,z:-.22}
-         coordinates.push([side,index])
+         const base=pos('upper_arm.'+side)
+         const upper=new Vector3(s*(.6+.3*Math.cos(angle)),-.5,.7*Math.sin(angle)).setLength(.27129)
+         const lower=new Vector3(-s*.5,.4+.4*Math.sin(angle),.65).setLength(.229587)
+         for(const [i,v] of [[index+2,upper],[index+4,upper.clone().add(lower)]]){
+           world[i]={x:.167*s+v.x,y:-v.y,z:-v.z}
+           // Use a pinhole projection independent of the renderer.
+           const d=1-v.z*scale
+           pose[i]=p((base.x+v.x*scale)/d,.5-(base.y+v.y*scale)/d,-v.z*scale)
+         }
        }
-       if(frame===0)turn(0,0,0)
        update(face,pose,empty,ratio,1,frame*40,world)
-       for(const [side,index] of coordinates){
-         const path=['upper_arm.','forearm.','hand.'].map((name,i)=>{
-           const joint=pos(name+side),target=pose[index+2*i]
-           return {x:joint.x,y:joint.y,tx:(target.x-.5)*ratio,ty:.5-target.y}
-         })
-         errors.push(path.map(q=>Math.hypot(q.x-q.tx,q.y-q.ty)*innerHeight))
+       for(const side of sides){
+         const index=side==='L'?12:11
+         errors.push(projectedArm(side).map((pt,i)=>{
+           const target=pose[index+2*i]
+           return Math.hypot((pt.x-target.x)*innerWidth,(pt.y-target.y)*innerHeight)
+         }))
        }
      }
      const max=errors[0].map((_,i)=>Math.max(...errors.map(e=>e[i])))
@@ -482,7 +514,10 @@ try{
          const roll=new Quaternion().setFromAxisAngle(axis,angle*(i?1:-1))
          expected[side]=base.clone().multiply(roll)
          const moved=points.map(v=>v.clone().applyQuaternion(expected[side]))
-         hands.landmarks[i]=moved.map(v=>p(position.x+v.x,.5-position.y-v.y,-v.z))
+         hands.landmarks[i]=moved.map(v=>{
+           const {x,y}=projectPoint(position.clone().add(v))
+           return {x,y,z:-v.z/ratio}
+         })
          hands.worldLandmarks[i]=moved.map(v=>({x:v.x,y:-v.y,z:-v.z}))
        }
        update(face,pose,hands,ratio,1,frame++*45,world)
@@ -580,6 +615,52 @@ try{
      }
      console.log('Left and right knee lifts and foot rotation OK')
    }
+   window.testDepth=()=>{
+     turn(0,0,0)
+     const scale=bones.Hips.parent.scale.x
+     const depths=[]
+     const hands={sides:['L','R'],landmarks:[],worldLandmarks:[]}
+     let worst=0
+     // A fixed size palm image throughout, while the 3D arm moves from
+     // behind the shoulder plane to almost full extension and back.
+     for(let frame=0;frame<=24;frame++){
+       const t=1-Math.abs(frame-12)/12
+       const elbowAngle=-.32+1.83*t,forearmAngle=-.12+1.68*t
+       const elbow=new Vector3(0,-Math.cos(elbowAngle),Math.sin(elbowAngle)).multiplyScalar(.27129)
+       const wrist=elbow.clone().addScaledVector(new Vector3(0,-Math.cos(forearmAngle),Math.sin(forearmAngle)),.229587)
+       for(const [j,side] of hands.sides.entries()){
+         const index=12-j,base=pos('upper_arm.'+side)
+         for(const [k,v] of [[index+2,elbow],[index+4,wrist]]){
+           world[k]={x:world[index].x+v.x,y:-v.y,z:-v.z}
+           const d=1-v.z*scale
+           pose[k]=p(base.x/d,.5-(base.y+v.y*scale)/d,-v.z*scale)
+         }
+         const origin=pose[index+4]
+         const hand=[{...origin}]
+         for(let f=0;f<5;f++)for(let n=0;n<4;n++){
+           hand.push({...origin,x:origin.x+(f-2)*(j?-1:1)*.024/ratio,y:origin.y-.08-.018*n})
+         }
+         hands.landmarks[j]=hand
+       }
+       update(face,pose,hands,ratio,1,frame*40,world)
+       for(const side of hands.sides){
+         const a=pos('upper_arm.'+side),b=pos('forearm.'+side),c=pos('hand.'+side)
+         const dz=(c.z-a.z)/scale
+         worst=Math.max(worst,Math.abs((b.z-a.z)/scale-elbow.z),Math.abs(dz-wrist.z))
+         if(Math.abs(a.distanceTo(b)/scale-.27129)>.00001||Math.abs(b.distanceTo(c)/scale-.229587)>.00001)throw Error('Bone length changed')
+         if(side==='L'){
+           const span=projectPoint(c.clone().add(new Vector3(.04,0,0))).x-projectPoint(c).x
+           depths.push({dz,span})
+         }
+       }
+     }
+     for(let i=1;i<depths.length;i++){
+       const sign=i<=12?1:-1
+       if((depths[i].dz-depths[i-1].dz)*sign<=0)throw Error('Non-monotonic reach')
+     }
+     if(worst>.005||depths[12].span/depths[0].span<1.7)throw Error('3D depth or perspective error '+worst)
+     console.log('Reach and retract, max depth error in model units',worst,'perspective ratio',depths[12].span/depths[0].span)
+   }
    window.reachModel=()=>{
      turn(0,0,0)
      for(const side of ['L','R']){
@@ -592,15 +673,17 @@ try{
        const hand=[p(x,.522)]
        for(let f=0;f<5;f++)for(let j=0;j<4;j++)hand.push(p(x+(f-2)*sign*.052,.317-j*.052))
        const hands={sides:[side],landmarks:[hand],worldLandmarks:[]}
+       clear()
        for(const mode of ['pose only','close hand','occluded joints']){
-         clear()
          if(mode==='occluded joints')pose[index+2].visibility=pose[index+4].visibility=0
          update(face,pose,mode==='pose only'?empty:hands,ratio,1,80,world)
          const shoulder=pos('upper_arm.'+side),elbow=pos('forearm.'+side),wrist=pos('hand.'+side)
          const length=elbow.distanceTo(shoulder)+wrist.distanceTo(elbow)
          const fraction=(wrist.z-shoulder.z)/length
          if(!(fraction>.96&&elbow.z>shoulder.z&&elbow.z<wrist.z))throw Error(mode+' forward depth '+fraction)
-         if(mode!=='pose only'&&bones['hand.'+side].scale.x<1.8)throw Error('Close hand size')
+         for(const name of ['upper_arm.','forearm.','hand.']){
+           if(bones[name+side].scale.distanceTo(new Vector3(1,1,1))>1e-6)throw Error('Changed limb scale')
+         }
        }
      }
      console.log('Torso yaw, pitch, roll, front lock and forward reach with and without hand landmarks OK')
@@ -616,13 +699,16 @@ try{
  const bent=await page.evaluate(()=>window.testWrist(true))
  await page.screenshot({path:'elbow-turn.png'})
  for(const [min,max] of [straight,bent])assert.ok(min>.975&&max<1.025,'Elbow radial distortion '+[min,max])
+ await page.evaluate(()=>window.testDepth())
  await page.evaluate(()=>window.reachModel())
  await page.screenshot({path:'reach.png'})
  await page.evaluate(()=>window.legModel())
  await page.screenshot({path:'leg-lift.png'})
- await page.setViewportSize({width:390,height:844})
- await page.reload()
- await page.waitForSelector('#start:enabled')
+ // Release the synthetic rigs and their separate WebGL contexts before
+ // measuring the camera pipeline on a fresh page.
+ await browser.close()
+ browser=await launch()
+ page=await openMirror()
  if(fixture){
    await page.setViewportSize({width:420,height:665})
    await page.evaluate(async data=>{
@@ -682,6 +768,8 @@ try{
          if(++window.framesSeen===2)console.log('Holistic',JSON.stringify(window.detected))
          window.sample={...r,poseSegmentationMasks:[]}
          callback(r)
+         window.bothFrames=document.querySelector('#status').textContent.includes('双手')
+           ?(window.bothFrames||0)+1:0
        })
      }
    },readFileSync(fixture).toString('base64'))
@@ -708,7 +796,13 @@ try{
    await page.screenshot({path:'ar-clean.png'})
    await page.click('#settings')
    await checkMenu(true)
-   assert.match(await page.innerText('#status'),/双手/)
+   // Capturing a WebGL screenshot can stall a software renderer long
+   // enough to restart hand confirmation. Check consecutive video frames.
+   const waitForBothHands=async()=>{
+     await page.evaluate(()=>{window.bothFrames=0})
+     await page.waitForFunction(()=>window.bothFrames>=2)
+   }
+   await waitForBothHands()
    await page.evaluate(()=>{
      const bg=document.querySelector('#background')
      const pixels=bg.getContext('2d').getImageData(0,0,bg.width,bg.height).data
@@ -836,11 +930,11 @@ try{
    await page.setViewportSize({width:390,height:700})
    await page.evaluate(()=>{window.cropSample=true;window.framesSeen=0})
    await page.waitForFunction(()=>window.framesSeen>=7)
+   await waitForBothHands()
    console.log('Close-up',await page.evaluate(()=>window.detected))
-   assert.match(await page.innerText('#status'),/双手/)
    const projection=await page.evaluate(async()=>{
      const {createRig}=await import('./rig.mjs')
-     const {bones,update}=await createRig(document.createElement('canvas'))
+     const {bones,update,projectPoint}=await createRig(document.createElement('canvas'))
      const r=window.sample,pose=r.poseLandmarks[0]
      const hands={sides:['L','R'],landmarks:[r.rightHandLandmarks[0],r.leftHandLandmarks[0]],
        worldLandmarks:[r.rightHandWorldLandmarks[0],r.leftHandWorldLandmarks[0]]}
@@ -851,7 +945,8 @@ try{
      function compare(joint,p){
        const v=bones[joint].getWorldPosition(bones.Head.position.clone())
        const measured=[(p.x-.5)*ratio*innerHeight,(.5-p.y)*innerHeight]
-       const modeled=[v.x*innerHeight,v.y*innerHeight]
+       const screen=projectPoint(v)
+       const modeled=[(screen.x-.5)*innerWidth,(.5-screen.y)*innerHeight]
        errors[joint]=Math.round(Math.hypot(modeled[0]-measured[0],modeled[1]-measured[1]))
      }
      for(const [i,side] of hands.sides.entries()){

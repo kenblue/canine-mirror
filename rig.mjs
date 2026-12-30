@@ -345,8 +345,10 @@ async function loadModel(data,scene,progress){
 }
 export async function createRig(canvas,progress=()=>{}){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
-  const scene=new T.Scene(),camera=new T.OrthographicCamera(-1,1,1,-1,.01,10)
-  camera.position.z=4
+  const scene=new T.Scene(),previewCamera=new T.OrthographicCamera(-1,1,1,-1,.01,10)
+  previewCamera.position.z=4
+  const camera=new T.PerspectiveCamera(55,1,.01,30)
+  let focal=1
   const light=new T.DirectionalLight(0xfff4eb,2.05)
   light.position.set(-2,4,3)
   const rim=new T.DirectionalLight(0xa6b5ff,2.8)
@@ -355,7 +357,7 @@ export async function createRig(canvas,progress=()=>{}){
   const compressed=await downloadModel('canine.bin?v=7',24950146,n=>progress('模型加载中',n))
   const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress)
-  function render(clip){
+  function render(clip,view=camera){
     for(const elbow of elbows)elbow.update()
     if(clip){
       // Scissor in renderer units so the saved PNG has the same protected
@@ -365,7 +367,7 @@ export async function createRig(canvas,progress=()=>{}){
       renderer.setScissor(clip.left*w,0,(clip.right-clip.left)*w,h)
       renderer.setScissorTest(true)
     }
-    renderer.render(scene,camera)
+    renderer.render(scene,view)
     if(clip)renderer.setScissorTest(false)
   }
   let aspect=1,scale=1,first=true,leftIndex=12
@@ -379,9 +381,15 @@ export async function createRig(canvas,progress=()=>{}){
       renderer.setPixelRatio(Math.min(devicePixelRatio,1.5,1280/Math.max(width,height)))
       renderer.setSize(width,height,false)
     }
-    camera.left=-aspect/2;camera.right=aspect/2
-    camera.top=.5;camera.bottom=-.5
+    previewCamera.left=-aspect/2
+    previewCamera.right=aspect/2
+    previewCamera.updateProjectionMatrix()
+    camera.aspect=aspect
     camera.updateProjectionMatrix()
+  }
+  function projectPoint(position){
+    const p=position.clone().project(camera)
+    return {x:(p.x+1)/2,y:(1-p.y)/2}
   }
   function rotate(name,target,rate=.6){
     const b=bones[name]
@@ -409,118 +417,124 @@ export async function createRig(canvas,progress=()=>{}){
     const upper=bones['upper_arm.'+side],lower=bones['forearm.'+side],palm=bones['hand.'+side]
     upper.quaternion.slerp(restingArms[side].upper,rate)
     lower.quaternion.slerp(restingArms[side].lower,rate)
-    upper.scale.setScalar(T.MathUtils.lerp(upper.scale.x,1,rate))
-    lower.scale.setScalar(1/upper.scale.x)
-    palm.scale.setScalar(T.MathUtils.lerp(palm.scale.x,1,rate))
     palm.quaternion.slerp(Q(),rate)
     for(const f of fingers)for(let j=1;j<=3;j++)bones[joint(side,f,j)].quaternion.slerp(Q(),rate)
     delete armState[side]
   }
 
-  // Keep measured joints on the same screen path as the overlay. Each
-  // segment has two possible depths, but only one measured 2D direction.
-  function fitArm(shoulder,elbow,wrist,a,b,forward,state){
-    const upper=delta(shoulder,elbow)
-    const lower=delta(elbow,wrist)
-    const projectedLength=v=>Math.hypot(v.x,v.y)
-    const reach=delta(shoulder,wrist)
-    const desiredUpper=projectedLength(upper),desiredLower=projectedLength(lower)
-    // Only the upper arm can absorb a small difference in proportions.
-    // The forearm keeps its bind length, even when the hand is close.
-    const upperScale=clamp(desiredUpper/a,1,1.05)
-    a*=upperScale
-    const span=projectedLength(reach)
-    if(span>a+b){
-      reach.multiplyScalar((a+b)/span)
-      upper.copy(reach).multiplyScalar(a/(a+b))
-      lower.copy(reach).sub(upper)
-    }else if(desiredUpper>a||desiredLower>b){
-      // For an unreachable elbow, keep the wrist fixed and choose the
-      // nearest point inside both projected reach circles.
-      const constrain=(v,length)=>{
-        const projected=projectedLength(v)
-        if(projected>length){v.x*=length/projected;v.y*=length/projected}
-      }
-      const goal=upper.clone()
-      constrain(upper,a)
-      lower.copy(reach).sub(upper)
-      if(projectedLength(lower)>b){
-        lower.copy(reach).sub(goal)
-        constrain(lower,b)
-        upper.copy(reach).sub(lower)
-        if(projectedLength(upper)>a&&span>1e-6){
-          const along=(span*span+a*a-b*b)/(2*span)
-          const lateral=Math.sqrt(Math.max(0,a*a-along*along))
-          const sign=Math.sign(reach.x*goal.y-reach.y*goal.x)||1
-          upper.x=(along*reach.x-sign*lateral*reach.y)/span
-          upper.y=(along*reach.y+sign*lateral*reach.x)/span
-          lower.copy(reach).sub(upper)
-        }
-      }
-    }
-    const z1=Math.sqrt(Math.max(0,a*a-projectedLength(upper)**2))
-    const z2=Math.sqrt(Math.max(0,b*b-projectedLength(lower)**2))
-    let best=Infinity
-    for(const e of [-z1,z1])for(const f of [-z2,z2]){
-      const wristDepth=e+f
-      const depthError=(e-(elbow.z-shoulder.z))**2+(wristDepth-(wrist.z-shoulder.z))**2
-      const continuity=state.depth?((e-state.depth[0])**2+(f-state.depth[1])**2)*.3:0
-      const score=depthError+continuity+forward*(a+b-wristDepth)**2
-      if(score<best){
-        best=score
-        upper.z=e
-        lower.z=f
-      }
-    }
-    state.depth=[upper.z,lower.z]
-    return {upper,lower,upperScale}
+  // About 150 degrees of elbow flexion keeps the wrist outside the biceps.
+  const minReach=(a,b)=>Math.sqrt(a*a+b*b+2*a*b*Math.cos(2.65))
+  function bendArm(reach,guide,a,b){
+    const length=clamp(reach.length(),minReach(a,b),a+b)
+    const axis=reach.lengthSq()>1e-10?reach.clone().normalize():V(0,0,1)
+    const along=(a*a-b*b+length*length)/(2*length)
+    const bend=guide.clone().projectOnPlane(axis)
+    if(bend.lengthSq()<1e-8)bend.copy(V(1,0,0).projectOnPlane(axis))
+    if(bend.lengthSq()<1e-8)bend.copy(V(0,-1,0).projectOnPlane(axis))
+    const upper=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
+    return {upper,lower:axis.multiplyScalar(length).sub(upper)}
   }
 
-  function solveArm(side,elbow,wrist,measuredElbow,forward=0,state={}){
-    const upper='upper_arm.'+side,lower='forearm.'+side,palm='hand.'+side
-    const shoulder=bones[upper].getWorldPosition(V())
-    const u=delta(rest[upper],rest[lower]),v=delta(rest[lower],rest[palm])
-    const a=u.length()*scale,b=v.length()*scale
-    let upperDir,lowerDir,upperScale=1
-    if(measuredElbow){
-      const fit=fitArm(shoulder,elbow,wrist,a,b,forward,state)
-      upperDir=fit.upper
-      lowerDir=fit.lower
-      upperScale=fit.upperScale
-    }else{
-      // When the elbow is occluded, aim the chain at the wrist and use
-      // the last bend direction or a relaxed elbow as the guide.
-      state.depth=null
-      const reach=delta(shoulder,wrist)
-      const maxReach=(.995+.0048*forward)*(a+b),minReach=.18*scale
-      const xy=Math.hypot(reach.x,reach.y)
-      if(xy>maxReach){
-        reach.x*=maxReach/xy
-        reach.y*=maxReach/xy
+  // In avatar units each point in the camera image defines a ray. Start
+  // from the measured metric bone directions and fit the two fixed lengths
+  // to those rays. A nearly end-on bone retains its signed depth.
+  function fitArm(side,base,elbow,wrist,upper3,lower3,depth,state){
+    const a=bones['forearm.'+side].position.length()
+    const b=bones['hand.'+side].position.length()
+    const lens=delta(base,camera.position).divideScalar(scale)
+    const ray=p=>V(p.x,p.y,-focal).normalize()
+    const elbowRay=elbow&&ray(elbow),wristRay=wrist&&ray(wrist)
+    const atDepth=(ray,z)=>lens.clone().addScaledVector(ray,(z-lens.z)/ray.z)
+    const closest=(p,ray)=>lens.clone().addScaledVector(ray,delta(lens,p).dot(ray))
+    const sign=side==='L'?-1:1
+    const restBend=V(sign*.45,-1,-.3)
+    let upper,lower
+    if(elbow){
+      upper=upper3||atDepth(elbowRay,elbow.z)
+      if(upper.lengthSq()<1e-7)upper=state.upper?.clone()||restBend.clone()
+      upper.setLength(a)
+      if(wrist){
+        lower=lower3||atDepth(wristRay,depth).sub(upper)
       }
-      const near=Math.sqrt(Math.max(0,minReach**2-xy**2))
-      const far=Math.sqrt(Math.max(0,maxReach**2-xy**2))
-      reach.z=clamp(T.MathUtils.lerp(reach.z,Math.max(reach.z,far),forward),near,far)
-      const length=reach.length()
-      const axis=reach.normalize()
-      const along=(a*a-b*b+length*length)/(2*length)
-      const bend=delta(shoulder,elbow).projectOnPlane(axis)
-      if(forward>.5||bend.length()<.04*scale)bend.copy(V(side==='L'?-1:1,-.75,-.35).projectOnPlane(axis))
-      if(bend.lengthSq()<1e-8)bend.copy(V(0,0,1).projectOnPlane(axis))
-      upperDir=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
-      lowerDir=axis.clone().multiplyScalar(length).sub(upperDir)
+      if(!lower||lower.lengthSq()<1e-7)lower=state.lower?.clone()||V(0,-1,.45)
+      lower.setLength(b)
+    }else{
+      // Two-bone IK when the elbow disappears. Retain the last bend plane
+      // through straight extension, where a cross product is ill-conditioned.
+      const ik=bendArm(atDepth(wristRay,depth),state.pole||restBend,a,b)
+      upper=ik.upper
+      lower=ik.lower
     }
-    bones[upper].scale.setScalar(upperScale)
-    bones[lower].scale.setScalar(1/upperScale)
-    bones[palm].scale.setScalar(state.palmSize??1)
+    const measuredUpper=upper.clone(),measuredLower=lower.clone()
+    // Alternate between closest points on the rays and length-constrained
+    // directions. A soft 3D prior tolerates different human/avatar proportions.
+    for(let i=0;i<12;i++){
+      const e=elbowRay&&closest(upper,elbowRay)
+      const w=wristRay&&closest(upper.clone().add(lower),wristRay)
+      const goal=measuredUpper.clone().multiplyScalar(.13)
+      if(e)goal.add(e)
+      if(w)goal.addScaledVector(delta(lower,w),1.6)
+      if(goal.lengthSq()>1e-9)upper.copy(goal).setLength(a)
+      if(w){
+        const forearm=delta(upper,w).addScaledVector(measuredLower,.08)
+        if(forearm.lengthSq()>1e-9)lower.copy(forearm).setLength(b)
+      }
+    }
+    // Place the wrist on the closest reachable point of its viewing ray.
+    // Near full extension solve the ray/sphere intersection along the ray
+    // so that limiting the reach does not displace the hand sideways.
+    const reach=upper.clone().add(lower)
+    if(wristRay){
+      const center=closest(V(),wristRay)
+      const halfChord=Math.sqrt(Math.max(0,(a+b)**2-center.lengthSq()))
+      const along=delta(center,reach).dot(wristRay)
+      reach.copy(center).addScaledVector(wristRay,clamp(along,-halfChord,halfChord))
+    }
+    const axis=reach.clone().normalize()
+    const guide=upper.clone().projectOnPlane(axis)
+    const ik=bendArm(reach,guide.lengthSq()>.00001?guide:state.pole||restBend,a,b)
+    upper=ik.upper
+    lower=ik.lower
+    const pole=upper.clone().projectOnPlane(axis)
+    if(pole.length()>.045)state.pole=pole.normalize()
+    state.upper=upper
+    state.lower=lower
+    return {upper,lower}
+  }
+
+  function rotateArm(side,upperDir,lowerDir,state,dt){
+    const upper='upper_arm.'+side,lower='forearm.'+side
+    const u=bones[lower].position,v=bones['hand.'+side].position
     const frame=bones[upper].parent.getWorldQuaternion(Q())
-    const swing=aim(u.applyQuaternion(frame),upperDir).multiply(frame)
+    const swing=aim(u.clone().applyQuaternion(frame),upperDir).multiply(frame)
+    if(state){
+      // Align the bind-pose elbow hinge with the measured bend plane.
+      // Ease out of the plane constraint near extension to avoid roll flips.
+      const axis=upperDir.clone().normalize()
+      const normal=axis.clone().cross(lowerDir.clone().normalize())
+      const reference=u.clone().cross(v).normalize().applyQuaternion(swing)
+      const turn=Math.atan2(axis.dot(reference.clone().cross(normal)),reference.dot(normal))
+      const strength=T.MathUtils.smoothstep(normal.length(),.14,.55)
+      const previous=state.roll??0
+      const difference=Math.atan2(Math.sin(turn-previous),Math.cos(turn-previous))
+      const target=clamp(previous+difference,-1.35,1.35)*strength
+      const rate=1-Math.exp(-dt/70)
+      state.roll=T.MathUtils.lerp(state.roll??target,target,rate)
+      swing.premultiply(Q().setFromAxisAngle(axis,state.roll))
+    }
     rotate(upper,swing,1)
-    const bendRotation=aim(v.applyQuaternion(swing),lowerDir).multiply(swing)
+    const bendRotation=aim(v.clone().applyQuaternion(swing),lowerDir).multiply(swing)
     rotate(lower,bendRotation,1)
     return bendRotation
   }
 
+  function posePreviewArm(side,elbow,wrist){
+    const base=bones['upper_arm.'+side].getWorldPosition(V())
+    const a=bones['forearm.'+side].position.length()*scale
+    const b=bones['hand.'+side].position.length()*scale
+    const {upper,lower}=bendArm(delta(base,wrist),delta(base,elbow),a,b)
+    return rotateArm(side,upper,lower)
+  }
   function twistForearm(side,bend,palmRotation,state,dt){
     const forearm=bones['forearm.'+side]
     const axis=bones['hand.'+side].position.clone().normalize()
@@ -553,57 +567,37 @@ export async function createRig(canvas,progress=()=>{}){
   }
 
   function trackPalm(side,hand,state,rate){
-    const palm=bones['hand.'+side],frame=palmFrames[side]
-    // Measure relative to the wrist. Holistic anchors its hand world points
-    // to the pose wrist, while the image stream uses wrist-relative depth.
+    // The hand graph describes the fingers relative to its wrist. World
+    // translation comes from the body graph, including when hands cross.
     const usable=h=>h?.length===21&&delta(h[17],h[5]).cross(delta(h[0],h[9])).lengthSq()>1e-10
     let h=hand?.world?.length===21&&hand.world.every(metric)?hand.world.map(cameraPoint):null
-    const screen=hand?.screen
-    if(!usable(h))h=screen
-    else if(usable(screen)){
-      const k=h[0].distanceTo(h[9])/screen[0].distanceTo(screen[9])
-      // The world estimate can foreshorten an open hand. Prefer the camera
-      // projection for the palm and keep 3D detail for curled fingers.
-      const origin=h[0]
-      h=h.map((p,i)=>delta(screen[0],screen[i]).multiplyScalar(k).lerp(delta(origin,p),.35))
-    }
+    if(!usable(h))h=hand?.screen
     if(!usable(h)){
       state.rotation=null
-      state.palmSize=T.MathUtils.lerp(state.palmSize??1,1,first?1:.35)
       return null
     }
     const observed=basis(delta(h[0],h[9]),delta(h[17],h[5]))
-    const rotation=observed.clone().multiply(frame.clone().invert())
-    const wrist=hand.wrist.clone()
-    let size=1
-    if(screen.length>=21){
-      const up=delta(screen[0],screen[9])
-      const across=delta(screen[17],screen[5])
-      const span=Math.max(Math.hypot(up.x,up.y),Math.hypot(across.x,across.y))
-      const modelUp=delta(rest[palm.name],rest[joint(side,'f_middle',1)])
-      const projected=modelUp.clone().applyQuaternion(rotation)
-      // Refine the palm's roll from its actual image rather than relying
-      // entirely on the depth estimate from the hand model.
-      if(Math.hypot(up.x,up.y)>.035*scale&&Math.hypot(projected.x,projected.y)>.03){
-        const tilt=Math.atan2(projected.x*up.y-projected.y*up.x,projected.x*up.x+projected.y*up.y)
-        rotation.premultiply(Q().setFromAxisAngle(V(0,0,1),tilt))
+    const rotation=observed.clone().multiply(palmFrames[side].clone().invert())
+    // The avatar has longer metacarpals than some tracked hands. Fit the
+    // middle knuckle to its image ray using rotation around the solved
+    // wrist, with a bounded correction to the measured 3D palm direction.
+    if(hand.screen[9]){
+      const palm=bones['hand.'+side]
+      const knuckle=bones[joint(side,'f_middle',1)].position.clone().applyQuaternion(rotation)
+      const lens=delta(palm.getWorldPosition(V()),camera.position).divideScalar(scale)
+      const target=hand.screen[9]
+      const ray=V(target.x,target.y,-focal).normalize()
+      const fitted=knuckle.clone()
+      for(let i=0;i<10;i++){
+        const distance=delta(lens,fitted).dot(ray)
+        fitted.copy(lens).addScaledVector(ray,distance).setLength(knuckle.length())
       }
-      // Estimate perspective magnification separately from finger curl.
-      // An edge-on palm has a short projected wrist-to-knuckle distance.
-      const crossPalm=delta(rest[joint(side,'f_pinky',1)],rest[joint(side,'f_index',1)]).applyQuaternion(rotation)
-      const extent=Math.max(Math.hypot(projected.x,projected.y),Math.hypot(crossPalm.x,crossPalm.y),modelUp.length()*.8)
-      size=clamp(span/(scale*extent),.85,2.6)
-      const center=screen[0].clone().lerp(screen[9],.55)
-      const offset=modelUp.applyQuaternion(rotation).multiplyScalar(.55*scale*size)
-      wrist.x=center.x-offset.x
-      wrist.y=center.y-offset.y
+      rotation.premultiply(Q().rotateTowards(aim(knuckle,fitted),.44))
     }
     state.rotation??=rotation.clone()
     state.rotation.slerp(rotation,rate)
-    state.palmSize=T.MathUtils.lerp(state.palmSize??1,size,first?1:rate)
-    return {wrist,h,inverse:observed.invert(),size}
+    return {h,inverse:observed.invert()}
   }
-
   function animateHand(side,tracked,state){
     const palm=bones['hand.'+side],frame=palmFrames[side]
     if(!tracked){
@@ -612,6 +606,11 @@ export async function createRig(canvas,progress=()=>{}){
       return
     }
     rotate(palm.name,state.rotation,1)
+    // Stop a low-confidence palm normal folding the paw into the forearm.
+    const axis=palm.position.clone().normalize()
+    const direction=axis.clone().applyQuaternion(palm.quaternion)
+    const excess=axis.angleTo(direction)-Math.PI/2
+    if(excess>0)palm.quaternion.premultiply(Q().rotateTowards(aim(direction,axis),excess))
     const {h,inverse}=tracked
     const flexAxis=V(side==='L'?1:-1,0,0).applyQuaternion(frame)
     fingers.forEach((finger,i)=>{
@@ -751,15 +750,15 @@ export async function createRig(canvas,progress=()=>{}){
     rotate('Head',Q().setFromEuler(new T.Euler(-.06,.15,-.08)))
     const shoulder=bones['upper_arm.L'].getWorldPosition(V())
     const elbow=shoulder.clone().add(V(-.09,-.17,.16).multiplyScalar(scale))
-    const bend=solveArm('L',elbow,elbow.clone().add(V(.04,.17,.16).multiplyScalar(scale)))
+    const bend=posePreviewArm('L',elbow,elbow.clone().add(V(.04,.17,.16).multiplyScalar(scale)))
     const wave=Q().setFromAxisAngle(V(0,1,0),1.45).multiply(Q().setFromAxisAngle(V(0,0,1),-2.15))
     twistForearm('L',bend,wave,{},0)
     rotate('hand.L',wave)
     const other=bones['upper_arm.R'].getWorldPosition(V())
     const lowered=other.clone().add(V(.12,-.23,.04).multiplyScalar(scale))
-    solveArm('R',lowered,lowered.clone().add(V(-.055,-.22,.06).multiplyScalar(scale)))
+    posePreviewArm('R',lowered,lowered.clone().add(V(-.055,-.22,.06).multiplyScalar(scale)))
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
-    render()
+    render(null,previewCamera)
   }
   function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null){
     const landmarks=face?.faceLandmarks?.[0]
@@ -872,11 +871,18 @@ export async function createRig(canvas,progress=()=>{}){
     // Anchor the shoulder pair together. Turning the head should not
     // drag the entire torso across the frame.
     const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
-    const offset=delta(anchor,eyes)
+    const shoulderCenter=middle(bones['upper_arm.L'].getWorldPosition(V()),bones['upper_arm.R'].getWorldPosition(V()))
+    // Estimate focal length in viewfinder heights from the uncropped video.
+    // Keep the lens outside the reach of the paws in extreme closeups.
+    focal=Math.max(crop*Math.max(1,ratio),scale)
+    camera.position.z=focal+shoulderCenter.z
+    camera.fov=T.MathUtils.radToDeg(2*Math.atan(.5/focal))
+    camera.updateProjectionMatrix()
+    camera.updateMatrixWorld()
+    const offset=delta(anchor,eyes.multiplyScalar((camera.position.z-anchor.z)/focal))
     if(fullBody)offset.lerp(delta(bones.Hips.getWorldPosition(V()),hips),.28)
     if(torso.center){
-      const shoulders=middle(bones['upper_arm.L'].getWorldPosition(V()),bones['upper_arm.R'].getWorldPosition(V()))
-      offset.lerp(delta(shoulders,torso.center),torso.weight*.78)
+      offset.lerp(delta(shoulderCenter,torso.center),torso.weight*.78)
     }
     offset.z=0
     root.position.addScaledVector(offset,first?1:clamp(.32+torso.weight*.68+offset.length()/scale*9,.32,1))
@@ -891,23 +897,26 @@ export async function createRig(canvas,progress=()=>{}){
       if(shapes[key])expression[key]=key.startsWith('eyeBlink')?(score-.16)/.62:key==='jawOpen'?score*1.25:score
     }
     root.userData.setExpression(expression,first)
+    // Pose landmarks and poseWorldLandmarks have different origins and units.
+    // The image coordinates constrain the rays, only relative 3D differences
+    // are used to measure limb directions and shoulder-relative wrist depth.
     const jointPoint=(i,shoulder)=>{
       if(!visible(i))return null
       const p=point(pose[i])
-      const origin=world(shoulder),joint=world(i)
-      // Use image xy for alignment. Only the relative depth comes from
-      // metric pose landmarks, converted to the rig's shoulder scale.
-      const depth=origin&&joint?(joint.z-origin.z)*(worldAxis?clamp(.334/worldAxis.length(),.65,1.25):1)
-        :visible(shoulder)?(p.z-point(pose[shoulder]).z)/scale:0
-      p.z=clamp(depth,-.3,.55)*scale
+      p.z=visible(shoulder)?(p.z-point(pose[shoulder]).z)/scale:0
       return p
     }
+    const relativeJoint=(i,shoulder)=>{
+      if(!visible(i))return null
+      if('relative3D' in pose[i])return pose[i].relative3D?cameraPoint(pose[i].relative3D):null
+      const origin=world(shoulder),joint=world(i)
+      return origin&&joint?delta(origin,joint):null
+    }
+    const segment=v=>v&&v.length()>.10&&v.length()<.5?v:null
     const wrists={L:jointPoint(leftIndex+4,leftIndex),R:jointPoint(27-leftIndex,23-leftIndex)}
-    const torsoRotation=bones.Chest.getWorldQuaternion(Q())
     const assigned=trackArms?assignHands(hands,point,wrists):{}
     for(const side of sides){
       const index=side==='L'?leftIndex:23-leftIndex
-      const sign=side==='L'?-1:1
       // Chest -> shoulder -> upper_arm follows the FBX hierarchy. Never
       // aim the short clavicles independently at the raw 2D detections.
       if(!trackArms){
@@ -926,40 +935,26 @@ export async function createRig(canvas,progress=()=>{}){
         relaxArm(side,frameTime)
         continue
       }
-      const dt=now-(state.last??now)
+      const dt=clamp(now-(state.last??now),1,110)
       state.last=now
-      const rate=first||!state.wrist?1:1-Math.exp(-Math.max(1,dt)/16)
-      const tracked=trackPalm(side,hand,state,rate)
-      if(measuredElbow)measuredElbow.z+=base.z
-      const elbow=measuredElbow||base.clone().add(V(.16*sign,-.22,.08).applyQuaternion(torsoRotation).multiplyScalar(scale))
-      const wrist=tracked?.wrist||hand?.wrist.clone()||wrists[side]||elbow.clone().add(V(-.03*sign,-.22,.05).applyQuaternion(torsoRotation).multiplyScalar(scale))
-      const magnification=T.MathUtils.smoothstep(tracked?.size??1,1.24,2.05)
-      if(hand){
-        // A stale or occluded pose wrist must not pull the visible hand back.
-        const poseWrist=wrists[side]
-        const matched=poseWrist&&Math.hypot(poseWrist.x-wrist.x,poseWrist.y-wrist.y)<.15*scale
-        const depth=matched?poseWrist.z:Math.max(.18*scale,poseWrist?.z??0)
-        wrist.z=base.z+clamp(depth,.08*scale,.52*scale)
-      }else if(wrists[side])wrist.z+=base.z
-      const target=delta(base,wrist).divideScalar(scale)
-      const guide=delta(base,elbow).divideScalar(scale)
-      const depthCue=wrists[side]?T.MathUtils.smoothstep(target.z,.31,.49):0
-      const forward=Math.max(depthCue,magnification)
-      if(forward>0&&(!measuredElbow||guide.z>-.06)){
-        // Depth from the wrist-relative hand graph alone is ambiguous.
-        // Use increased apparent hand size to recover a missing wrist depth.
-        target.z=Math.max(target.z,.18+.26*magnification)
-        if(!measuredElbow)guide.lerp(target.clone().multiplyScalar(.54),forward)
+      const palmRate=state.upper?1-Math.exp(-dt/24):1
+      const wrist=hand?.wrist||wrists[side]
+      const elbow3=relativeJoint(index+2,index)
+      const wrist3=relativeJoint(index+4,index)
+      const upper3=segment(elbow3)
+      const lower3=segment(wrist3&&elbow3&&delta(elbow3,wrist3))
+      let depth
+      if(wrist3&&wrist3.length()>.04&&wrist3.length()<.92){
+        const proportion=worldAxis?clamp(.334/worldAxis.length(),.65,1.25):1
+        depth=wrist3.z*proportion
+      }else if(wrists[side]){
+        depth=wrists[side].z
+      }else{
+        depth=state.upper?state.upper.z+state.lower.z:(measuredElbow?.z??0)+.1
       }
-      state.wrist??=target.clone()
-      state.elbow??=guide.clone()
-      // The overlay already uses the filtered landmarks. Avoid a second
-      // low-pass filter, which delayed the avatar relative to those lines.
-      state.wrist.lerp(target,hand||wrists[side]?1:.45)
-      state.elbow.lerp(guide,measuredElbow?1:.6)
-      state.forward=T.MathUtils.lerp(state.forward??forward,forward,.65)
-      const bend=solveArm(side,base.clone().addScaledVector(state.elbow,scale),
-        base.clone().addScaledVector(state.wrist,scale),measuredElbow&&(hand||wrists[side]),state.forward,state)
+      const {upper,lower}=fitArm(side,base,measuredElbow,wrist,upper3,lower3,clamp(depth,-.5,.5),state)
+      const bend=rotateArm(side,upper,lower,state,dt)
+      const tracked=trackPalm(side,hand,state,palmRate)
       twistForearm(side,bend,tracked?state.rotation:null,state,dt)
       animateHand(side,tracked,state)
     }
@@ -975,9 +970,9 @@ export async function createRig(canvas,progress=()=>{}){
   function projectedArm(side){
     return ['upper_arm.','forearm.','hand.'].map(prefix=>{
       const position=bones[prefix+side].getWorldPosition(V())
-      return {x:.5+position.x/aspect,y:.5-position.y}
+      return projectPoint(position)
     })
   }
-  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm}
+  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}
 }
 
