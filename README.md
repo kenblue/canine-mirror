@@ -1,6 +1,6 @@
 # 兽镜 · Canine Mirror
 
-公开版 [打开兽镜 V17](https://kenblue.github.io/canine-mirror/?v=17)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
+公开版 [打开兽镜 V17.1](https://kenblue.github.io/canine-mirror/?v=17.1)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
 
 ## 仅本人模式
 

@@ -111,8 +111,10 @@ function configureMaterial(material,armView,mask,matcap){
     shader.vertexShader='attribute vec2 armProjection;\nuniform vec2 armView;\n'+
       shader.vertexShader.replace('#include <project_vertex>',`
         #include <project_vertex>
-        float bodyFactor = 2.0 * gl_Position.w / projectionMatrix[1][1];
-        gl_Position.xy *= mix(bodyFactor, 1.0, dot(armProjection, armView));
+        if (!isOrthographic) {
+          float bodyFactor = 2.0 * gl_Position.w / projectionMatrix[1][1];
+          gl_Position.xy *= mix(bodyFactor, 1.0, dot(armProjection, armView));
+        }
       `)
     if(!mask)return
     // Sample the original gold matcap in view space after skinning.
@@ -385,7 +387,9 @@ async function loadModel(data,scene,progress,armView){
 }
 export async function createRig(canvas,progress=()=>{}){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
-  const scene=new T.Scene(),previewCamera=new T.OrthographicCamera(-1,1,1,-1,.01,10)
+  // The preview uses one viewport height as its unit. resize() sets
+  // the horizontal span to the aspect ratio to keep pixels square.
+  const scene=new T.Scene(),previewCamera=new T.OrthographicCamera(-.5,.5,.5,-.5,.01,10)
   previewCamera.position.z=4
   const camera=new T.PerspectiveCamera(55,1,.01,30)
   let focal=1

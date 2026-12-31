@@ -1,4 +1,4 @@
-import {createRig,downloadModel} from './rig.mjs?v=17'
+import {createRig,downloadModel} from './rig.mjs?v=17.1'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'

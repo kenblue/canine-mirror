@@ -30,7 +30,7 @@ try{
   await page.goto(origin)
   await page.evaluate(async()=>{
     const rigs=[]
-    for(const [label,file] of [['V15','v15'],['V16','v16'],['V17','rig']]){
+    for(const [label,file] of [['V15','v15'],['V16','v16'],['V17.1','rig']]){
       const section=document.createElement('section')
       const canvas=document.createElement('canvas')
       document.body.append(section)
@@ -39,7 +39,7 @@ try{
       const {createRig}=await import('./'+file+'.mjs')
       rigs.push({canvas,rig:await createRig(canvas)})
     }
-    window.measure=({width,height,size,eyeY,offset=0,yaw=0,arms=false,full=false})=>{
+    window.measure=({width,height,size=1,eyeY=.3,offset=0,yaw=0,arms=false,full=false,preview=false})=>{
       const aspect=width/height,ratio=.75,crop=Math.max(1,aspect/ratio)
       const p=(x,y,z=0)=>({x:.5+(offset+x*size)/(ratio*crop),y:.5+(eyeY-.5+y*size)/crop,z:z*size/(ratio*crop),visibility:1})
       const face=Array.from({length:478},()=>p(0,0))
@@ -62,8 +62,11 @@ try{
       const masks=rigs.map(({canvas,rig})=>{
         canvas.style.width=width+'px';canvas.style.height=height+'px'
         rig.resize()
-        rig.clear()
-        rig.update({faceLandmarks:[face]},pose,{landmarks:[],sides:[]},ratio,crop,0,world,false,arms)
+        if(preview)rig.preview()
+        else{
+          rig.clear()
+          rig.update({faceLandmarks:[face]},pose,{landmarks:[],sides:[]},ratio,crop,0,world,false,arms)
+        }
         const image=document.createElement('canvas')
         image.width=width;image.height=height
         const ctx=image.getContext('2d')
@@ -83,12 +86,16 @@ try{
     }
   })
   for(const [name,params] of Object.entries({
+    welcome:{preview:true,width:393,height:710},
     portrait:{size:1.1,eyeY:.32},
     close:{size:1.58,eyeY:.39,offset:.035},
     square:{width:520,height:520,size:1.18,eyeY:.31,offset:-.08},
     turn:{size:.86,eyeY:.27,yaw:.75,offset:.025},
     standing:{size:.47,eyeY:.14,full:true},
-    tracked:{size:1.25,eyeY:.36,arms:true}
+    tracked:{size:1.25,eyeY:.36,arms:true},
+    welcomeAfterTracking:{preview:true,width:393,height:710},
+    welcomeLandscape:{preview:true,width:710,height:393},
+    welcomeTall:{preview:true,width:390,height:844}
   })){
     const settings={width:390,height:820,...params}
     await page.setViewportSize({width:settings.width*3,height:settings.height+24})
