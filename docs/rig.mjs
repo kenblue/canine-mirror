@@ -75,9 +75,47 @@ function faceRotation(face,points,point,across){
   if(up.lengthSq()<1e-8||right.clone().cross(up).lengthSq()<1e-8)return Q()
   return basis(up,right)
 }
-function addTattoo(material,mask,matcap){
-  // Sample the original gold matcap in view space after skinning.
+// Keep V15 framing at the shoulders and fade into full perspective by
+// the elbows. Use the FBX bind positions so the blend follows the skin.
+function bindArmProjection(geometry,bones,rest){
+  const {position,skinIndex,skinWeight}=geometry.attributes
+  const blend=new Float32Array(position.count*2)
+  const point=V()
+  for(const [channel,side] of ['L','R'].entries()){
+    const name='upper_arm.'+side
+    const start=rest[name],axis=delta(start,rest['forearm.'+side])
+    axis.divideScalar(axis.lengthSq())
+    const arm=bones.map(bone=>{
+      for(let b=bone;b;b=b.parent)if(b.name===name)return true
+      return false
+    })
+    for(let i=0;i<position.count;i++){
+      let weight=0
+      for(let j=4*i;j<4*i+4;j++){
+        if(arm[skinIndex.array[j]])weight+=skinWeight.array[j]
+      }
+      if(weight===0)continue
+      const along=point.fromBufferAttribute(position,i).sub(start).dot(axis)
+      blend[i*2+channel]=weight*T.MathUtils.smoothstep(along,.1,.85)
+    }
+  }
+  geometry.setAttribute('armProjection',new T.BufferAttribute(blend,2))
+}
+function configureMaterial(material,armView,mask,matcap){
+  material.customProgramCacheKey=()=>mask?'canine-gold':'canine-base'
   material.onBeforeCompile=shader=>{
+    // The camera spans one viewfinder height at the shoulder plane.
+    // Cancel perspective magnification on the body only, keeping a common
+    // depth buffer for the entire avatar, including paws crossing the face.
+    shader.uniforms.armView={value:armView}
+    shader.vertexShader='attribute vec2 armProjection;\nuniform vec2 armView;\n'+
+      shader.vertexShader.replace('#include <project_vertex>',`
+        #include <project_vertex>
+        float bodyFactor = 2.0 * gl_Position.w / projectionMatrix[1][1];
+        gl_Position.xy *= mix(bodyFactor, 1.0, dot(armProjection, armView));
+      `)
+    if(!mask)return
+    // Sample the original gold matcap in view space after skinning.
     shader.uniforms.tattooMask={value:mask}
     shader.uniforms.goldMatcap={value:matcap}
     shader.fragmentShader='uniform sampler2D tattooMask;\nuniform sampler2D goldMatcap;\n'+
@@ -191,7 +229,7 @@ export async function downloadModel(url,expectedBytes,progress){
   }))
 }
 
-async function loadModel(data,scene,progress){
+async function loadModel(data,scene,progress,armView){
   progress('解析模型',0)
   await new Promise(resolve=>setTimeout(resolve,0))
   const view=new DataView(data), decoder=new TextDecoder()
@@ -242,6 +280,7 @@ async function loadModel(data,scene,progress){
     geo.setAttribute('uv',new T.BufferAttribute(uv,2))
     geo.setAttribute('skinIndex',new T.BufferAttribute(indices,4))
     geo.setAttribute('skinWeight',new T.BufferAttribute(weights,4))
+    bindArmProjection(geo,bones,rest)
     if(name==='Body')for(const elbow of elbows)elbow.bind(geo.attributes)
     const materials=[],triangles=[],groups=int()
     for(let j=0;j<groups;j++){
@@ -250,7 +289,8 @@ async function loadModel(data,scene,progress){
       textures[id]??=loadTexture(id)
       geo.addGroup(triangles.length,len,materials.length)
       const material=new T.MeshLambertMaterial({map:textures[id],side:name==='Body'?T.FrontSide:T.DoubleSide})
-      if(id==='BodyMaterial_Base_color')addTattoo(material,loadTexture('TattooMask',false),loadTexture('GoldMatcap'))
+      if(id==='BodyMaterial_Base_color')configureMaterial(material,armView,loadTexture('TattooMask',false),loadTexture('GoldMatcap'))
+      else configureMaterial(material,armView)
       materials.push(material)
       for(let k=0;k<len;k++)triangles.push(short())
     }
@@ -356,7 +396,8 @@ export async function createRig(canvas,progress=()=>{}){
   scene.add(light,rim,new T.HemisphereLight(0xfffaff,0xe0d7ff,1.65))
   const compressed=await downloadModel('canine.bin?v=7',24950146,n=>progress('模型加载中',n))
   const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress)
+  const armView=new T.Vector2()
+  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress,armView)
   function render(clip,view=camera){
     for(const elbow of elbows)elbow.update()
     if(clip){
@@ -387,9 +428,10 @@ export async function createRig(canvas,progress=()=>{}){
     camera.aspect=aspect
     camera.updateProjectionMatrix()
   }
-  function projectPoint(position){
+  function projectPoint(position,perspective=1){
     const p=position.clone().project(camera)
-    return {x:(p.x+1)/2,y:(1-p.y)/2}
+    return {x:.5+T.MathUtils.lerp(position.x/aspect,p.x/2,perspective),
+      y:.5-T.MathUtils.lerp(position.y,p.y/2,perspective)}
   }
   function rotate(name,target,rate=.6){
     const b=bones[name]
@@ -414,6 +456,8 @@ export async function createRig(canvas,progress=()=>{}){
   }
   function relaxArm(side,dt){
     const rate=first?1:1-Math.exp(-dt/70)
+    const i=sides.indexOf(side)
+    armView.setComponent(i,armView.getComponent(i)*(1-rate))
     const upper=bones['upper_arm.'+side],lower=bones['forearm.'+side],palm=bones['hand.'+side]
     upper.quaternion.slerp(restingArms[side].upper,rate)
     lower.quaternion.slerp(restingArms[side].lower,rate)
@@ -879,7 +923,7 @@ export async function createRig(canvas,progress=()=>{}){
     camera.fov=T.MathUtils.radToDeg(2*Math.atan(.5/focal))
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
-    const offset=delta(anchor,eyes.multiplyScalar((camera.position.z-anchor.z)/focal))
+    const offset=delta(anchor,eyes)
     if(fullBody)offset.lerp(delta(bones.Hips.getWorldPosition(V()),hips),.28)
     if(torso.center){
       offset.lerp(delta(shoulderCenter,torso.center),torso.weight*.78)
@@ -935,6 +979,7 @@ export async function createRig(canvas,progress=()=>{}){
         relaxArm(side,frameTime)
         continue
       }
+      armView.setComponent(sides.indexOf(side),1)
       const dt=clamp(now-(state.last??now),1,110)
       state.last=now
       const palmRate=state.upper?1-Math.exp(-dt/24):1
@@ -970,7 +1015,7 @@ export async function createRig(canvas,progress=()=>{}){
   function projectedArm(side){
     return ['upper_arm.','forearm.','hand.'].map(prefix=>{
       const position=bones[prefix+side].getWorldPosition(V())
-      return projectPoint(position)
+      return projectPoint(position,prefix==='upper_arm.'?0:armView.getComponent(sides.indexOf(side)))
     })
   }
   return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}

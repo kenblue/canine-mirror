@@ -109,7 +109,7 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=16':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=17':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
    return page
  }
@@ -302,7 +302,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=16')
+   const {createRig}=await import('./rig.mjs?v=17')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -945,7 +945,7 @@ try{
      function compare(joint,p){
        const v=bones[joint].getWorldPosition(bones.Head.position.clone())
        const measured=[(p.x-.5)*ratio*innerHeight,(.5-p.y)*innerHeight]
-       const screen=projectPoint(v)
+       const screen=projectPoint(v,joint.startsWith('upper_arm.')?0:1)
        const modeled=[(screen.x-.5)*innerWidth,(.5-screen.y)*innerHeight]
        errors[joint]=Math.round(Math.hypot(modeled[0]-measured[0],modeled[1]-measured[1]))
      }

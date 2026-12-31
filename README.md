@@ -1,6 +1,6 @@
 # 兽镜 · Canine Mirror
 
-公开版 [打开兽镜 V16](https://kenblue.github.io/canine-mirror/?v=16)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
+公开版 [打开兽镜 V17](https://kenblue.github.io/canine-mirror/?v=17)。允许前置相机访问后，让全身入镜，试试挥爪、抬腿和转身。摄像头画面仅在当前浏览器处理。
 
 ## 仅本人模式
 
@@ -17,6 +17,8 @@ GitHub Pages 使用仓库所有者授权公开的 `docs/owner-v1.json`，包含�
 进入相机后，点右下角齿轮展开识别状态和设置，再点一次收起。收起时会暂时隐藏关键点和表情读数，重新展开时恢复。点左上角「切到后置」即可拍摄面前的人，再点「切到前置」恢复自拍。前置画面和照片使用镜像，后置保持原方向。切换镜头会保留关键点和影棚设置，清除之前的姿势和背景缓存。若目标镜头不可用，网页会尝试恢复原镜头。离开页面时相机会停止，再次开启默认使用前置。
 
 ## 在手机上对照动作
+
+V17 恢复了 V15 的头身比例和眼肩定位。手臂跟踪开启时，透视效果从肩膀到肘部逐渐增强，前臂和兽爪保留 V16 的远近变化。
 
 前置摄像头的齿轮菜单里有「正方形」开关。开启后，预览和照片都用相机画面中央最大的正方形。竖屏时能看到更多左右两侧的内容，画面上下留黑。相机提供方形画面时会完整保留，长方形画面会裁掉长边的两端。切换到后置时恢复全屏，切回前置时沿用之前的选择。
 
@@ -52,7 +54,9 @@ GitHub Pages 使用仓库所有者授权公开的 `docs/owner-v1.json`，包含�
 
 在原项目的 CanineMirror 目录中，用 Blender 5.2 运行 `blender -b --factory-startup --python export-avatar.py` 导出 FBX 和场景权重。用安装 Pillow 的 Python 执行 `python export-textures.py` 生成新增贴图。最后运行 `npm run build` 更新发布目录。
 
-肩臂骨架已对照 Unity 项目里 Mohawk Tail2 预制体引用的 `RounderWinterpaw.fbx.meta`。两侧均为 `Chest → shoulder → upper_arm → forearm → hand`，锁骨、大臂、小臂分别约长 8.04、27.13、22.96 厘米。网页按 FBX 绑定姿势换算旋转，参考 Humanoid 的 `armStretch: 0.05` 将大臂额外伸长限制在 5%。姿态解算由网页实现。测试会检查骨骼层级和长度，并以每秒 10、25 帧模拟肩点抖动、髋部误判、遮挡和连续转身。
+肩臂骨架已对照 Unity 项目里 Mohawk Tail2 预制体引用的 `RounderWinterpaw.fbx.meta`。两侧均为 `Chest → shoulder → upper_arm → forearm → hand`，锁骨、大臂、小臂分别约长 8.04、27.13、22.96 厘米。网页按 FBX 绑定姿势换算旋转，大臂和小臂保持固定骨长。测试会检查骨骼层级和长度，并以每秒 10、25 帧模拟肩点抖动、髋部误判、遮挡和连续转身。
+
+运行 `node check-framing.mjs --screenshots` 可对相同姿势的模型轮廓做像素对比。测试从本地 Git 标签 `v15-before-3d-reach` 和 `v16-before-framing` 读取参考版本，需要保留这两个标签。
 
 跟踪参考 [Google 的 Holistic 网页示例](https://github.com/google-ai-edge/mediapipe-samples-web/blob/main/src/workers/holistic-landmarker.worker.ts)，每个处理帧只运行一次 Holistic。骨骼映射参考 [Kalidokit 的手指解算](https://github.com/yeemachine/kalidokit/blob/main/src/HandSolver/index.ts)、[手臂解算](https://github.com/yeemachine/kalidokit/blob/main/src/PoseSolver/calcArms.ts)和[头部姿态](https://github.com/yeemachine/kalidokit/blob/main/src/FaceSolver/calcHead.ts)，结合兽设的骨长、掌心朝向和前置镜像坐标单独适配。网页不依赖 Kalidokit 运行库。
 
