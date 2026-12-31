@@ -13,6 +13,8 @@ header,section,footer{position:absolute;z-index:1;left:0;right:0;display:flex;al
 header{top:0;padding:calc(20px + env(safe-area-inset-top)) clamp(16px,5vw,50px);justify-content:space-between;gap:10px}
 .brand{display:flex;gap:9px;align-items:center;font-size:22px;font-weight:850}
 .brand span{font-size:11px;letter-spacing:2px;font-weight:600}
+.wordmark{position:relative;white-space:nowrap}
+#version{position:absolute;top:calc(100% + 2px);width:100%;text-align:center;font-size:11px;line-height:1.3;font-weight:550;letter-spacing:.7px;color:#e0dcf5}
 svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
 #status{font-size:13px;padding:8px 13px;background:#17132985;border-radius:30px;backdrop-filter:blur(12px);font-variant-numeric:tabular-nums;white-space:nowrap}
 #status:before{content:"";display:inline-block;width:7px;height:7px;background:#dcff80;border-radius:100%;margin-right:7px}

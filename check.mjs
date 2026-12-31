@@ -109,8 +109,10 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.1':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.2':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
+   assert.equal(await page.innerText('#version'),'V18.2')
+   assert.ok(await page.isVisible('#version'))
    return page
  }
  let page=await openMirror()
@@ -806,6 +808,7 @@ try{
    assert.ok(Number.isFinite(observed.jaw)&&observed.mask>0)
    assert.ok(await page.evaluate(()=>window.statusLog.includes('加载跟踪模型 100%')))
    const checkMenu=async open=>{
+     assert.ok(await page.isHidden('#version'))
      assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
      for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','wide','owner']){
        assert.equal(await page.isVisible('#'+id),open,id)
@@ -1089,6 +1092,7 @@ try{
    assert.ok(await page.isHidden('#points'))
    assert.ok(await page.isHidden('#flip'))
    assert.ok(await page.evaluate(()=>document.querySelector('video').srcObject===null))
+   assert.ok(await page.isVisible('#version'))
    await page.evaluate(()=>{window.squareSource=true})
    await page.click('#start')
    await page.waitForFunction(()=>!document.querySelector('#photo').disabled&&document.querySelector('#status').textContent.includes('双手'))

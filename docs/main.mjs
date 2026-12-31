@@ -11,6 +11,8 @@ const stage=document.querySelector('main'),flip=get('flip'),notice=get('notice')
 const arms=get('arms'),handSwitch=get('hands')
 const lockFront=get('lockFront')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
+const version=get('version')
+version.textContent='V'+new URL(import.meta.url).searchParams.get('v')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
 const settings=get('settings'),square=get('square'),wide=get('wide')
@@ -219,7 +221,7 @@ function stop(){
   points.setAttribute('aria-pressed','false')
   showSettings(false)
   status.hidden=false
-  intro.hidden=false
+  intro.hidden=version.hidden=false
   start.disabled=false
   start.textContent='开启前置摄像头'
   status.textContent='预览'
@@ -272,7 +274,7 @@ function resumeCamera(){
   showSettings(settings.getAttribute('aria-expanded')==='true')
   wide.disabled=square.disabled=flip.disabled=false
   get('photo').disabled=true
-  intro.hidden=true
+  intro.hidden=version.hidden=true
   lastTime=-1
   tick()
 }
