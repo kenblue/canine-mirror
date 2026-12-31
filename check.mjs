@@ -109,7 +109,7 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=17.1':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
    return page
  }
@@ -302,7 +302,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=17.1')
+   const {createRig}=await import('./rig.mjs?v=18')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'
@@ -746,6 +746,15 @@ try{
          }else if(window.cropSample){
            ctx.drawImage(img,55,0,402,630,0,0,input.width,input.height)
          }else ctx.drawImage(img,0,0)
+         if(window.markEdges){
+           ctx.fillStyle='#ff0000'
+           ctx.fillRect(0,0,14,input.height)
+           ctx.fillStyle='#00ff00'
+           ctx.fillRect(input.width-14,0,14,input.height)
+           ctx.fillStyle='#0000ff'
+           ctx.fillRect(0,0,input.width,14)
+           ctx.fillRect(0,input.height-14,input.width,14)
+         }
          requestAnimationFrame(draw)
        }
        draw()
@@ -786,7 +795,7 @@ try{
    assert.ok(await page.evaluate(()=>window.statusLog.includes('加载跟踪模型 100%')))
    const checkMenu=async open=>{
      assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
-     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','owner']){
+     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','wide','owner']){
        assert.equal(await page.isVisible('#'+id),open,id)
      }
      assert.ok(await page.isVisible('#photo'))
@@ -832,7 +841,8 @@ try{
      assert.equal(await page.innerText('#flip'),rear?'切到前置':'切到后置')
      assert.equal(await page.getAttribute('#points','aria-pressed'),'true')
      assert.equal(await page.isVisible('#square'),!rear)
-     if(rear)assert.ok(await page.evaluate(()=>!document.querySelector('main').classList.contains('square')))
+     assert.equal(await page.isVisible('#wide'),!rear)
+     if(rear)assert.equal(await page.locator('main.square,main.wide').count(),0)
      const {mirrors,active,lens}=await page.evaluate(()=>({
        mirrors:[...document.querySelectorAll('main canvas,video')].map(el=>getComputedStyle(el).transform!=='none'),
        active:window.cameras.filter(s=>s.active).length,
@@ -921,6 +931,69 @@ try{
    await page.waitForFunction(()=>!document.querySelector('#photo').disabled)
    assert.ok(await page.evaluate(()=>document.querySelector('#avatar').clientHeight>document.querySelector('#avatar').clientWidth))
    console.log('Square framing, mirrored PNG, toggle and lens switching OK')
+   await page.setViewportSize({width:390,height:710})
+   await page.evaluate(()=>{window.markEdges=true;window.framesSeen=0})
+   await page.click('#wide')
+   const checkWide=async()=>{
+     await page.waitForFunction(()=>window.framesSeen>=4&&document.querySelector('main.wide #photo:enabled'))
+     assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
+     assert.equal(await page.getAttribute('#square','aria-pressed'),'false')
+     return page.evaluate(()=>{
+       const {videoWidth:w,videoHeight:h}=document.querySelector('video')
+       const scale=Math.min(innerWidth/w,innerHeight/h)
+       for(const c of document.querySelectorAll('#viewfinder canvas')){
+         const rect=c.getBoundingClientRect()
+         if(Math.abs(rect.width-w*scale)>1||Math.abs(rect.height-h*scale)>1||
+            Math.abs(rect.left*2+rect.width-innerWidth)>1||Math.abs(rect.top*2+rect.height-innerHeight)>1||
+            Math.abs(c.width-c.height*w/h)>1)throw Error('Mismatched wide layer '+c.id)
+       }
+       return [w,h]
+     })
+   }
+   const wideSize=await checkWide()
+   const edgeColors=async data=>{
+     const canvas=document.querySelector('#background')
+     let ctx=canvas.getContext('2d')
+     if(data){
+       const img=new Image()
+       img.src='data:image/png;base64,'+data
+       await img.decode()
+       ctx=document.createElement('canvas').getContext('2d')
+       ctx.canvas.width=img.width
+       ctx.canvas.height=img.height
+       ctx.drawImage(img,0,0)
+     }
+     const {width:w,height:h}=ctx.canvas
+     return [[5,60],[w-5,60],[60,5],[60,h-5]].map(([x,y])=>{
+       const rgba=ctx.getImageData(x,y,1,1).data
+       return ['red','green','blue'].find((_,i)=>rgba[i]>200)
+     })
+   }
+   assert.deepEqual(await page.evaluate(edgeColors),['red','green','blue','blue'])
+   await page.waitForSelector('#notice',{state:'hidden'})
+   await page.screenshot({path:'wide-points.png'})
+   await page.click('#settings')
+   await checkMenu(false)
+   await page.screenshot({path:'wide.png'})
+   const [widePhoto]=await Promise.all([page.waitForEvent('download'),page.click('#photo')])
+   const widePNG=readFileSync(await widePhoto.path())
+   assert.deepEqual([widePNG.readUInt32BE(16),widePNG.readUInt32BE(20)],wideSize)
+   assert.deepEqual(await page.evaluate(edgeColors,widePNG.toString('base64')),['green','red','blue','blue'])
+   await page.evaluate(()=>window.markEdges=false)
+   await page.click('#settings')
+   await page.setViewportSize({width:710,height:390})
+   await checkWide()
+   await page.setViewportSize({width:420,height:665})
+   await page.click('#flip')
+   await checkLens(true)
+   await page.click('#flip')
+   await checkLens(false)
+   await checkWide()
+   await page.click('#square')
+   await checkSquare()
+   assert.equal(await page.getAttribute('#wide','aria-pressed'),'false')
+   await page.click('#square')
+   console.log('Full wide frame, mirrored PNG, rotation, lens and square toggles OK',wideSize)
    await page.evaluate(()=>window.missingRear=true)
    await page.click('#flip')
    await page.waitForSelector('#notice:visible')

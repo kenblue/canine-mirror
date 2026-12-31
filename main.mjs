@@ -1,4 +1,5 @@
-import {createRig,downloadModel} from './rig.mjs?v=17.1'
+import {createRig,downloadModel} from './rig.mjs?v=18'
+import {widenCamera} from './wide.mjs?v=1'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -12,7 +13,7 @@ const lockFront=get('lockFront')
 const status=get('status'),intro=get('intro'),start=get('start'),avatar=get('avatar')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
-const settings=get('settings'),square=get('square')
+const settings=get('settings'),square=get('square'),wide=get('wide')
 const owner=get('owner')
 const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner]
 const subject=document.createElement('canvas'),subjectCtx=subject.getContext('2d')
@@ -25,12 +26,18 @@ let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,sessi
 let maskData,filter,fillScene
 let videoCallback=false
 let facing='user',noticeTimer
+let frontFrame='cover',activeFrame='cover',restoreCamera
 let trackArms=true,trackHands=true
 
 function resize(){
   revision++
-  const squareSize=stage.classList.contains('square')?Math.min(video.videoWidth,video.videoHeight,1280):0
-  rig?.resize(squareSize)
+  const w=video.videoWidth,h=video.videoHeight
+  if(activeFrame==='wide'&&w&&h){
+    // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
+    stage.style.setProperty('--source-ratio',String(w/h))
+    const scale=Math.min(1,1280/Math.max(w,h))
+    rig?.resize(Math.round(w*scale),Math.round(h*scale))
+  }else rig?.resize(activeFrame==='square'?Math.min(w,h,1280):0)
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
   overlay.width=background.width=Math.round(avatar.width*factor)
   overlay.height=background.height=Math.round(avatar.height*factor)
@@ -41,11 +48,16 @@ function resize(){
   }else rig?.preview()
 }
 function updateFraming(){
-  const enabled=facing==='user'&&square.getAttribute('aria-pressed')==='true'
-  if(stage.classList.contains('square')===enabled)return
-  stage.classList.toggle('square',enabled)
+  const mode=live&&facing==='user'?frontFrame:'cover'
+  if(activeFrame===mode)return
+  activeFrame=mode
+  stage.classList.toggle('square',mode==='square')
+  stage.classList.toggle('wide',mode==='wide')
   resize()
 }
+video.addEventListener('resize',()=>{
+  if(live&&activeFrame!=='cover'&&video.videoWidth&&video.videoHeight)resize()
+})
 function progress(label,percent){
   const text=label+' '+percent+'%'
   if(status.textContent!==text)status.textContent=text
@@ -88,7 +100,7 @@ function updateOverlay(){
 function showSettings(open){
   settings.setAttribute('aria-expanded',String(open))
   for(const element of menuControls)element.hidden=!open
-  square.hidden=!open||facing!=='user'
+  square.hidden=wide.hidden=!open||facing!=='user'
   updateOverlay()
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
@@ -119,11 +131,40 @@ owner.onclick=()=>{
   ctx.clearRect(0,0,background.width,background.height)
   prepareOwner()
 }
-square.onclick=()=>{
-  if(!live||facing!=='user')return
-  square.setAttribute('aria-pressed',String(square.getAttribute('aria-pressed')!=='true'))
-  updateFraming()
+function showNotice(message){
+  clearTimeout(noticeTimer)
+  notice.textContent=message
+  notice.hidden=false
+  noticeTimer=setTimeout(()=>{notice.hidden=true},3000)
 }
+async function toggleFrame(mode){
+  if(!live||facing!=='user'||wide.disabled)return
+  const current=session
+  const next=frontFrame===mode?'cover':mode
+  revision++
+  get('photo').disabled=true
+  wide.disabled=square.disabled=flip.disabled=true
+  clearTimeout(noticeTimer)
+  notice.hidden=true
+  let restore
+  try{
+    if(next==='wide')restore=await widenCamera(stream.getVideoTracks()[0])
+    else if(restoreCamera)await restoreCamera.reset()
+  }catch{
+    if(current===session)showNotice('镜头未能恢复，请切换镜头后再试')
+  }finally{
+    if(current===session)wide.disabled=square.disabled=flip.disabled=false
+  }
+  if(current!==session||!live)return
+  restoreCamera=restore
+  frontFrame=next
+  square.setAttribute('aria-pressed',String(next==='square'))
+  wide.setAttribute('aria-pressed',String(next==='wide'))
+  updateFraming()
+  if(next==='wide')showNotice(restore?.zoomed?'已拉远镜头，显示完整画面':'已显示前置相机的完整画面')
+}
+square.onclick=()=>toggleFrame('square')
+wide.onclick=()=>toggleFrame('wide')
 points.onclick=()=>{
   points.setAttribute('aria-pressed',String(points.getAttribute('aria-pressed')!=='true'))
   updateOverlay()
@@ -152,6 +193,7 @@ function releaseCamera(){
   stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
   video.srcObject=null
   stream=null
+  restoreCamera=null
   filter=fillScene=null
   clearTimeout(noticeTimer)
   notice.hidden=true
@@ -165,8 +207,6 @@ function stop(){
   session++
   releaseCamera()
   stage.classList.remove('rear')
-  const wasSquare=stage.classList.contains('square')
-  stage.classList.remove('square')
   controls.hidden=true
   points.setAttribute('aria-pressed','false')
   showSettings(false)
@@ -175,8 +215,8 @@ function stop(){
   start.disabled=false
   start.textContent='开启前置摄像头'
   status.textContent='预览'
-  if(wasSquare)resize()
-  else rig?.preview()
+  if(activeFrame==='cover')rig?.preview()
+  else updateFraming()
 }
 function fail(error){
   console.error(error)
@@ -205,22 +245,27 @@ async function openCamera(target,current,strict=false,oldId){
   await video.play()
   if(current!==session)return false
   facing=facingMode||target
+  if(facing==='user'&&frontFrame==='wide'){
+    const restore=await widenCamera(track)
+    if(current!==session)return false
+    restoreCamera=restore
+  }
   stage.classList.toggle('rear',facing==='environment')
   flip.querySelector('span').textContent=facing==='environment'?'切到前置':'切到后置'
   return true
 }
 function resumeCamera(){
+  live=true
   updateFraming()
   prepareOwner()
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
   controls.hidden=false
   showSettings(settings.getAttribute('aria-expanded')==='true')
-  flip.disabled=false
+  wide.disabled=square.disabled=flip.disabled=false
   get('photo').disabled=true
   intro.hidden=true
   lastTime=-1
-  live=true
   tick()
 }
 start.onclick=async()=>{
@@ -253,9 +298,7 @@ flip.onclick=async()=>{
       if(current===session)fail(recoveryError)
       return
     }
-    notice.textContent=(target==='environment'?'后置':'前置')+'摄像头不可用，已恢复原镜头'
-    notice.hidden=false
-    noticeTimer=setTimeout(()=>{notice.hidden=true},3500)
+    showNotice((target==='environment'?'后置':'前置')+'摄像头不可用，已恢复原镜头')
   }
   if(current===session)resumeCamera()
 }
@@ -314,7 +357,7 @@ function drawBackground(box,result,clip){
   const person=result.poseSegmentationMasks?.[0]
   if(studio)return
   ctx.clearRect(0,0,background.width,background.height)
-  // Keep camera detail in the square output while tracking on the smaller frame.
+  // Framed photos can use the original camera detail while tracking at 640 px.
   ctx.drawImage(backgroundSource(),...box)
   if(!person)return
   updateMask(person)
@@ -411,7 +454,7 @@ function renderFrame(result,ratio,crop,box,now,clip){
   if(status.textContent!==label)status.textContent=label
 }
 function backgroundSource(){
-  if(!stage.classList.contains('square'))return frame
+  if(activeFrame==='cover')return frame
   return ownerOnly?snapshot:video
 }
 function noOwner(box,label){
@@ -434,7 +477,7 @@ function isolate(zone){
 async function tick(){
   if(!live)return
   request=videoCallback?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick)
-  if(checking||video.currentTime===lastTime||video.readyState<2)return
+  if(checking||wide.disabled||video.currentTime===lastTime||video.readyState<2||!video.videoWidth||!video.videoHeight)return
   lastTime=video.currentTime
   try{
     const ratio=video.videoWidth/video.videoHeight
@@ -445,7 +488,7 @@ async function tick(){
       const changed=frame.width>0
       frame.width=width
       frame.height=height
-      if(stage.classList.contains('square'))resize()
+      if(activeFrame!=='cover')resize()
       filter=createTrackingFilter()
       fillScene=null
       rig.clear()
@@ -461,14 +504,15 @@ async function tick(){
     if(!tracker)return
     const now=performance.now()
     input.drawImage(video,0,0,frame.width,frame.height)
-    const crop=Math.max(1,background.width/background.height/ratio)
-    const w=background.height*crop*ratio,h=background.height*crop
+    const full=activeFrame==='wide'
+    const crop=full?1:Math.max(1,background.width/background.height/ratio)
+    const h=background.height*crop,w=full?background.width:h*ratio
     const box=[(background.width-w)/2,(background.height-h)/2,w,h]
     let zone,clip
     if(ownerOnly){
       // Both the background and the masked Holistic input must depict the
       // frame that was verified, even if the camera advances during inference.
-      if(stage.classList.contains('square')){
+      if(activeFrame!=='cover'){
         if(snapshot.width!==video.videoWidth||snapshot.height!==video.videoHeight){
           snapshot.width=video.videoWidth
           snapshot.height=video.videoHeight

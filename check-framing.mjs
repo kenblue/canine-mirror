@@ -30,7 +30,7 @@ try{
   await page.goto(origin)
   await page.evaluate(async()=>{
     const rigs=[]
-    for(const [label,file] of [['V15','v15'],['V16','v16'],['V17.1','rig']]){
+    for(const [label,file] of [['V15','v15'],['V16','v16'],['V18','rig']]){
       const section=document.createElement('section')
       const canvas=document.createElement('canvas')
       document.body.append(section)

@@ -3,11 +3,13 @@ body{margin:0;background:#10101c;color:white;font-family:system-ui,"Microsoft Ya
 main{height:100dvh;position:relative;overflow:hidden;isolation:isolate;background:#10101c}
 #viewfinder{position:absolute;inset:0;margin:auto;background:radial-gradient(ellipse at 50% 39%,#b8a9fd 0%,#6859aa 42%,#282546 75%,#151525)}
 main.square #viewfinder{width:min(100vw,100dvh);height:min(100vw,100dvh)}
+main.wide #viewfinder{width:min(100vw,calc(100dvh * var(--source-ratio)));height:min(100dvh,calc(100vw / var(--source-ratio)))}
+main.wide canvas{object-fit:fill}
 canvas,video{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1);object-fit:cover}
 main.rear canvas,main.rear video{transform:none}
 video{opacity:0}
 main:after{content:"";position:absolute;inset:0;background:linear-gradient(#17132980,transparent 17%,transparent 64%,#12101fee);pointer-events:none}
-main.square:after{display:none}
+main.square:after,main.wide:after{display:none}
 header,section,footer{position:absolute;z-index:1;left:0;right:0;display:flex;align-items:center}
 header{top:0;padding:calc(20px + env(safe-area-inset-top)) clamp(16px,5vw,50px);justify-content:space-between;gap:10px}
 .brand{display:flex;gap:9px;align-items:center;font-size:22px;font-weight:850}
@@ -21,8 +23,12 @@ svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
 .toggle{right:clamp(16px,5vw,50px);min-width:119px;justify-content:space-between}
 #arms,#hands{top:calc(116px + env(safe-area-inset-top))}
 #lockFront,#square{top:calc(167px + env(safe-area-inset-top))}
-#owner{top:calc(218px + env(safe-area-inset-top))}
-#flip,#arms,#square{left:clamp(16px,5vw,50px);right:auto}
+#owner,#wide{top:calc(218px + env(safe-area-inset-top))}
+#flip,#arms,#square,#wide{left:clamp(16px,5vw,50px);right:auto}
+#wide{gap:3px}
+#wide svg{width:16px;height:16px;transform:none;flex:none}
+#wide span{margin-left:auto}
+#wide[aria-pressed=false] path:last-child,#wide[aria-pressed=true] path:first-child{display:none}
 #flip{min-width:119px;justify-content:center}
 #flip svg{width:20px;transform:none}
 #notice{top:calc(270px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;padding:9px 15px;pointer-events:none}
@@ -57,7 +63,7 @@ footer{font-size:14px}
   #flip,.toggle{min-height:39px;top:49px}
   #arms,#hands{top:93px}
   #lockFront,#square{top:137px}
-  #owner{top:181px}
+  #owner,#wide{top:181px}
   #notice{top:45%}
 }
 

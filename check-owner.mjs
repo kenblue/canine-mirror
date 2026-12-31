@@ -147,6 +147,9 @@ try{
   }
   await verify('left',true)
   await verify('right',true)
+  await page.click('#wide')
+  await verify('left',true)
+  await verify('right',true)
   await page.click('#points')
   await verify('singleOther',false)
   await verify('other',false)
