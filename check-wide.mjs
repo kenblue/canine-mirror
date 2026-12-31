@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {widenCamera} from './wide.mjs'
+import {frontInputs,preferPortrait} from './portrait.mjs'
 
 const zoom={min:.5,max:3}
 const resizeMode=['none','crop-and-scale']
@@ -95,4 +96,37 @@ test('never modify a rear camera or an already wide native square front camera',
     assert.equal(await widenCamera(track),undefined)
     assert.deepEqual(track.calls,[])
   }
+})
+
+test('identify front cameras by name, independent of order and rear ultra-wide labels',()=>{
+  for(const pair of [['前置相机','前置超广角相机'],['Front Camera','Ultra Wide Front Camera'],
+    ['前置相機','前置超廣角相機'],['Front Camera','Front Ultra-Wide Camera']]){
+    const labels=['后置超广角相机',pair[0],'Back Ultra Wide Camera','',pair[1]]
+    const list=labels.map((label,i)=>({label,kind:'videoinput',deviceId:'id'+i})).reverse()
+    assert.deepEqual(frontInputs(list),{normal:'id1',ultra:'id4'})
+    assert.deepEqual(frontInputs([{label:pair[1],kind:'audioinput',deviceId:'mic'}]),{})
+  }
+})
+
+test('use delivered video dimensions, including when rotation follows constraints',async()=>{
+  const video={videoWidth:1280,videoHeight:960}
+  const track=camera({},options=>{
+    if(options.width?.exact===1920&&options.height?.exact===1080){
+      Object.assign(video,{videoWidth:1080,videoHeight:1920})
+    }else throw new Error('Unavailable')
+  },{...front,zoom:1})
+  await preferPortrait(track,video,()=>true,async()=>{})
+  assert.equal(track.calls.length,4)
+  assert.deepEqual(video,{videoWidth:1080,videoHeight:1920})
+})
+
+test('no extra format requests for delivered portrait, cancellation or rear camera',async()=>{
+  const track=camera({zoom:{min:1}},()=>({}),{...front,zoom:1})
+  await preferPortrait(track,{videoWidth:960,videoHeight:1280},()=>true,async()=>{})
+  let live=true
+  await preferPortrait(track,{videoWidth:1280,videoHeight:960},()=>live,async()=>{live=false})
+  assert.deepEqual(track.calls,[])
+  const back=camera({},()=>({}),{...front,facingMode:'environment'})
+  await preferPortrait(back,{},()=>true,async()=>{})
+  assert.deepEqual(back.calls,[])
 })

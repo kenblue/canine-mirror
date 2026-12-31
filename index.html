@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <main>
@@ -22,7 +22,7 @@
 <button id="points" class="toggle" aria-pressed="false" aria-controls="landmarks expressions" title="在相机原图上查看关键点" hidden>关键点<span></span></button>
 <button id="arms" class="toggle" aria-pressed="true" aria-label="跟踪手臂和手" title="跟踪双臂、手掌和手指" hidden>手臂和手<span></span></button>
 <button id="square" class="toggle" aria-pressed="false" aria-label="前置正方形画面" title="前置预览和照片使用正方形画幅" hidden>正方形<span></span></button>
-<button id="wide" class="toggle" aria-pressed="false" aria-label="前置广角" title="尽量拉远前置镜头，保留完整画面" hidden>
+<button id="wide" class="toggle" aria-pressed="false" aria-label="前置广角" title="优先使用前置超广角镜头和竖向画面" hidden>
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 <path d="M10 10 3 3m0 7V3h7m4 11 7 7m0-7v7h-7"/>
 <path d="m3 3 7 7m0-7v7H3m18 11-7-7m0 7v-7h7"/>
@@ -30,11 +30,12 @@
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
 <button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <button id="owner" class="toggle" aria-pressed="false" title="只在匹配本人时变身" hidden>仅本人<span></span></button>
-<a id="diagnostics" href="diagnostics.html?v=1" hidden>
+<a id="diagnostics" href="diagnostics.html?v=2" hidden>
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></svg>
 摄像头诊断
 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 </a>
+<div id="lensInfo" hidden></div>
 <div id="notice" role="status" hidden></div>
 <div id="expressions" hidden></div>
 <section id="intro"><h1>变身时刻</h1><p>让全身入镜，试试挥爪、抬腿和转身</p><button id="start" disabled>开启前置摄像头</button><small>画面仅在本机处理</small></section>
@@ -49,5 +50,5 @@
 </button>
 </footer>
 </main>
-<script type="module" src="main.mjs?v=18.3"></script>
+<script type="module" src="main.mjs?v=18.4"></script>
 </body></html>

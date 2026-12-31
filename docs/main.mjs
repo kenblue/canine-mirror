@@ -1,5 +1,6 @@
 import {createRig,downloadModel} from './rig.mjs?v=18'
 import {widenCamera} from './wide.mjs?v=1'
+import {frontInputs,frontKind,preferPortrait} from './portrait.mjs?v=1'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -29,6 +30,9 @@ let maskData,filter,fillScene
 let videoCallback=false
 let facing='user',noticeTimer
 let frontFrame='cover',activeFrame='cover',restoreCamera
+let lenses,usingUltra=false,portraitTimer,retried=false
+const wideSelected=()=>wide.getAttribute('aria-pressed')==='true'
+const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
 let trackArms=true,trackHands=true
 
 function resize(){
@@ -57,8 +61,57 @@ function updateFraming(){
   stage.classList.toggle('wide',mode==='wide')
   resize()
 }
+function updateLensInfo(){
+  const info=get('lensInfo')
+  info.hidden=!live||facing!=='user'||settings.getAttribute('aria-expanded')!=='true'||!wideSelected()
+  if(info.hidden)return
+  const z=stream.getVideoTracks()[0].getSettings().zoom
+  info.textContent=(usingUltra?'前置超广角':'前置相机')+(Number.isFinite(z)?' · '+Number(z.toFixed(2))+'×':'')+
+    '\n'+video.videoWidth+' × '+video.videoHeight
+}
+function showWideStatus(){
+  if(!usingUltra){
+    showNotice(restoreCamera?.zoomed?'已拉远镜头，显示完整画面':'已显示前置相机的完整画面')
+    return
+  }
+  const w=video.videoWidth,h=video.videoHeight
+  showNotice(squareSelected()?'前置超广角 · 正方形取景':
+    h>w?'前置超广角 · 竖向 '+w+' × '+h:
+    '相机返回'+(w===h?'方形':'横向')+'，已保留完整画面')
+}
 video.addEventListener('resize',()=>{
-  if(live&&activeFrame!=='cover'&&video.videoWidth&&video.videoHeight)resize()
+  if(!live||wide.disabled||!video.videoWidth||!video.videoHeight)return
+  updateLensInfo()
+  if(activeFrame!=='cover')resize()
+  schedulePortraitCheck()
+})
+// Limit retries when a camera changes orientation after playback starts.
+function schedulePortraitCheck(){
+  clearTimeout(portraitTimer)
+  if(!live||!usingUltra||retried||wide.disabled||innerWidth>=innerHeight||video.videoHeight>video.videoWidth)return
+  portraitTimer=setTimeout(async()=>{
+    if(!live||!usingUltra||wide.disabled||innerWidth>=innerHeight||video.videoHeight>video.videoWidth)return
+    const current=session
+    retried=true
+    revision++
+    get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
+    try{
+      await preferPortrait(stream.getVideoTracks()[0],video,()=>current===session&&innerWidth<innerHeight)
+    }catch{
+      // Keep the last delivered frame size if camera control disappears.
+    }finally{
+      if(current===session){
+        wide.disabled=square.disabled=flip.disabled=false
+        resize()
+        updateLensInfo()
+        showWideStatus()
+      }
+    }
+  },500)
+}
+window.matchMedia('(orientation: portrait)').addEventListener('change',()=>{
+  retried=false
+  schedulePortraitCheck()
 })
 function progress(label,percent){
   const text=label+' '+percent+'%'
@@ -103,6 +156,7 @@ function showSettings(open){
   settings.setAttribute('aria-expanded',String(open))
   for(const element of menuControls)element.hidden=!open
   square.hidden=wide.hidden=!open||facing!=='user'
+  updateLensInfo()
   updateOverlay()
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
@@ -140,8 +194,21 @@ function showNotice(message){
   notice.hidden=false
   noticeTimer=setTimeout(()=>{notice.hidden=true},3000)
 }
+function selectFrame(isWide,isSquare){
+  frontFrame=isSquare?'square':isWide?'wide':'cover'
+  square.setAttribute('aria-pressed',String(isSquare))
+  wide.setAttribute('aria-pressed',String(isWide))
+}
 async function toggleFrame(mode){
   if(!live||facing!=='user'||wide.disabled)return
+  // A dedicated lens and the square viewfinder can operate independently.
+  if(lenses?.ultra){
+    if(mode==='wide')return switchCamera('user',!wideSelected())
+    selectFrame(wideSelected(),!squareSelected())
+    updateFraming()
+    if(usingUltra)showWideStatus()
+    return
+  }
   const current=session
   const next=frontFrame===mode?'cover':mode
   revision++
@@ -160,11 +227,10 @@ async function toggleFrame(mode){
   }
   if(current!==session||!live)return
   restoreCamera=restore
-  frontFrame=next
-  square.setAttribute('aria-pressed',String(next==='square'))
-  wide.setAttribute('aria-pressed',String(next==='wide'))
+  selectFrame(next==='wide',next==='square')
   updateFraming()
-  if(next==='wide')showNotice(restore?.zoomed?'已拉远镜头，显示完整画面':'已显示前置相机的完整画面')
+  updateLensInfo()
+  if(next==='wide')showWideStatus()
 }
 square.onclick=()=>toggleFrame('square')
 wide.onclick=()=>toggleFrame('wide')
@@ -185,6 +251,9 @@ handSwitch.onclick=()=>{
 }
 function releaseCamera(){
   revision++
+  clearTimeout(portraitTimer)
+  usingUltra=retried=false
+  get('lensInfo').hidden=true
   match=ownerRequest=null
   snapshot.width=subject.width=0
   live=false
@@ -200,7 +269,7 @@ function releaseCamera(){
   filter=fillScene=null
   clearTimeout(noticeTimer)
   notice.hidden=true
-  get('photo').disabled=flip.disabled=true
+  get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
   ctx.clearRect(0,0,background.width,background.height)
   pen.clearRect(0,0,overlay.width,overlay.height)
   expressions.textContent=''
@@ -209,6 +278,7 @@ function releaseCamera(){
 function stop(){
   session++
   releaseCamera()
+  lenses=null
   stage.classList.remove('rear')
   controls.hidden=true
   points.setAttribute('aria-pressed','false')
@@ -227,28 +297,70 @@ function fail(error){
   status.textContent='开启失败'
   intro.querySelector('p').textContent=!navigator.mediaDevices?'请使用受信任的 HTTPS 地址打开页面':error.name==='NotAllowedError'?'请在浏览器设置中允许相机访问，再试一次':'请检查相机和浏览器支持，刷新后重试'
 }
-async function openCamera(target,current,strict=false,oldId){
-  const camera=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-    facingMode:strict?{exact:target}:target,width:{ideal:960},height:{ideal:1280},
-    ...(target==='user'?{resizeMode:{ideal:'none'}}:{})
-  }})
+async function findLenses(){
+  try{return frontInputs(await navigator.mediaDevices.enumerateDevices())}
+  catch{return {}}
+}
+async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelected(),fallback=false}={}){
+  const front=target==='user'
+  if(front&&!lenses){
+    const found=await findLenses()
+    if(current!==session)return false
+    if(found.ultra)lenses=found
+  }
+  const id=front&&!fallback&&lenses?.ultra?(wantWide?lenses.ultra:lenses.normal):null
+  const ultra=!!id&&wantWide
+  const options={
+    facingMode:strict?{exact:target}:target,
+    width:{ideal:ultra?1080:960},height:{ideal:ultra?1920:1280},
+    ...(front?{resizeMode:{ideal:'none'}}:{}),
+    ...(id?{deviceId:{exact:id}}:{})
+  }
+  let camera
+  try{
+    camera=await navigator.mediaDevices.getUserMedia({audio:false,video:options})
+  }catch(error){
+    if(current!==session)return false
+    // If the regular device ID has expired, keep the default front usable.
+    if(id&&!ultra&&error.name!=='NotAllowedError')return openCamera(target,current,{strict,oldId,wantWide,fallback:true})
+    throw error
+  }
   const track=camera.getVideoTracks()[0]
   const {facingMode,deviceId}=track.getSettings()
   if(current!==session){
     camera.getTracks().forEach(t=>t.stop())
     return false
   }
-  if(strict&&(facingMode?facingMode!==target:oldId&&deviceId===oldId)){
+  if(((strict||id)&&facingMode&&facingMode!==target)||(id&&deviceId&&deviceId!==id)||
+    (strict&&!id&&!facingMode&&oldId&&deviceId===oldId)){
     camera.getTracks().forEach(t=>t.stop())
     throw new Error('浏览器没有切换到指定镜头')
   }
   stream=camera
+  // Safari may withhold names until the first permission grant.
+  if(front&&!lenses){
+    const found=await findLenses()
+    if(current!==session)return false
+    lenses=found
+    const requested=found.ultra&&(wantWide?found.ultra:found.normal)
+    if(requested&&deviceId!==requested){
+      releaseCamera()
+      return openCamera(target,current,{strict,oldId,wantWide})
+    }
+  }
   track.onended=()=>{if(current===session&&stream===camera)stop()}
   video.srcObject=camera
   await video.play()
   if(current!==session)return false
   facing=facingMode||target
-  if(facing==='user'&&frontFrame==='wide'){
+  usingUltra=facing==='user'&&wantWide&&!!lenses?.ultra&&
+    (deviceId?deviceId===lenses.ultra:frontKind(track.label)==='ultra')
+  if(ultra&&!usingUltra)throw new Error('无法确认前置超广角镜头')
+  if(usingUltra){
+    await preferPortrait(track,video,()=>current===session)
+    if(current!==session)return false
+    retried=video.videoHeight<=video.videoWidth
+  }else if(facing==='user'&&wantWide){
     const restore=await widenCamera(track)
     if(current!==session)return false
     restoreCamera=restore
@@ -259,7 +371,9 @@ async function openCamera(target,current,strict=false,oldId){
 }
 function resumeCamera(){
   live=true
+  const previous=activeFrame
   updateFraming()
+  if(previous===activeFrame&&activeFrame!=='cover')resize()
   prepareOwner()
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
@@ -269,6 +383,7 @@ function resumeCamera(){
   get('photo').disabled=true
   intro.hidden=version.hidden=true
   lastTime=-1
+  if(usingUltra&&notice.hidden)showWideStatus()
   tick()
 }
 start.onclick=async()=>{
@@ -276,22 +391,31 @@ start.onclick=async()=>{
   start.disabled=true
   start.textContent='准备中…'
   try{
-    if(!await openCamera('user',current))return
+    try{
+      if(!await openCamera('user',current))return
+    }catch(error){
+      if(current!==session)return
+      if(!wideSelected()||!lenses?.ultra||error.name==='NotAllowedError')throw error
+      releaseCamera()
+      selectFrame(false,squareSelected())
+      if(!await openCamera('user',current))return
+      showNotice('超广角不可用，已恢复普通前置')
+    }
     status.textContent='准备跟踪模型'
     if(!await prepareTracker(current))return
     resumeCamera()
   }catch(error){if(current===session)fail(error)}
 }
-flip.onclick=async()=>{
-  if(!live)return
+async function switchCamera(target,wantWide=wideSelected()){
+  if(!live||flip.disabled)return
   const current=++session,previous=facing
-  const target=previous==='environment'?'user':'environment'
   const oldId=stream.getVideoTracks()[0].getSettings().deviceId
   // Some phones only grant a new lens after the previous track has stopped.
   releaseCamera()
-  status.textContent='切换镜头中…'
+  status.textContent=target==='user'&&wantWide?'尝试竖向广角…':'切换镜头中…'
   try{
-    if(!await openCamera(target,current,true,oldId))return
+    if(!await openCamera(target,current,{strict:true,oldId,wantWide}))return
+    if(target==='user')selectFrame(wantWide,squareSelected())
   }catch(error){
     if(current!==session)return
     releaseCamera()
@@ -301,10 +425,15 @@ flip.onclick=async()=>{
       if(current===session)fail(recoveryError)
       return
     }
-    showNotice((target==='environment'?'后置':'前置')+'摄像头不可用，已恢复原镜头')
+    const name=target==='environment'?'后置':wantWide?'前置超广角':'普通前置'
+    showNotice(name+'不可用，已恢复原镜头')
   }
-  if(current===session)resumeCamera()
+  try{
+    if(!tracker&&!await prepareTracker(current))return
+    if(current===session)resumeCamera()
+  }catch(error){if(current===session)fail(error)}
 }
+flip.onclick=()=>switchCamera(facing==='environment'?'user':'environment')
 window.addEventListener('pagehide',()=>{if(rig&&start.disabled)stop()})
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&rig&&start.disabled)stop()})
 get('mode').onclick=()=>{
