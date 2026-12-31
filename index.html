@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 <main>
@@ -30,13 +30,18 @@
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
 <button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <button id="owner" class="toggle" aria-pressed="false" title="只在匹配本人时变身" hidden>仅本人<span></span></button>
+<a id="diagnostics" href="diagnostics.html?v=1" hidden>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></svg>
+摄像头诊断
+<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+</a>
 <div id="notice" role="status" hidden></div>
 <div id="expressions" hidden></div>
 <section id="intro"><h1>变身时刻</h1><p>让全身入镜，试试挥爪、抬腿和转身</p><button id="start" disabled>开启前置摄像头</button><small>画面仅在本机处理</small></section>
 <footer hidden>
 <button id="mode" hidden>切换到影棚</button>
 <button id="photo" aria-label="拍照"></button>
-<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide lockFront owner mode">
+<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide lockFront owner diagnostics mode">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
 <path d="M10 2h4l.5 2.5 2 .85 2.15-1.4 2.8 2.8-1.4 2.15.85 2 2.1.5v3.2l-2.1.5-.85 2 1.4 2.15-2.8 2.8-2.15-1.4-2 .85L14 22h-4l-.5-2.5-2-.85-2.15 1.4-2.8-2.8 1.4-2.15-.85-2L1 12.6V9.4l2.1-.5.85-2-1.4-2.15 2.8-2.8 2.15 1.4 2-.85Z"/>
 <circle cx="12" cy="12" r="3.6"/>
@@ -44,5 +49,5 @@
 </button>
 </footer>
 </main>
-<script type="module" src="main.mjs?v=18&amp;build=logo"></script>
+<script type="module" src="main.mjs?v=18.3"></script>
 </body></html>

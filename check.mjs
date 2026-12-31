@@ -109,9 +109,9 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18&build=logo':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.3':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
-   assert.equal(await page.innerText('#version'),'V18')
+   assert.equal(await page.innerText('#version'),'V18.3')
    assert.ok(await page.isVisible('#version'))
    return page
  }
@@ -798,7 +798,7 @@ try{
    const checkMenu=async open=>{
      assert.ok(await page.isHidden('#version'))
      assert.equal(await page.getAttribute('#settings','aria-expanded'),String(open))
-     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','wide','owner']){
+     for(const id of ['status','flip','points','arms','hands','lockFront','mode','square','wide','owner','diagnostics']){
        assert.equal(await page.isVisible('#'+id),open,id)
      }
      assert.ok(await page.isVisible('#photo'))

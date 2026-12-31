@@ -1,4 +1,5 @@
 export const siteFiles = [
+  'diagnostics.html','diagnostics.css','diagnostics.mjs',
   'index.html','style.css','main.mjs','wide.mjs','rig.mjs','tracking.mjs','background.mjs','canine.bin',
   'holistic_landmarker.task','face_detector.tflite','identity.mjs',
   'BodyMaterial_Base_color.jpg','T_BlueEyes_BC.jpg','PropsMaterial_Base_color.jpg',

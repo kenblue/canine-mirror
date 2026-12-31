@@ -33,7 +33,10 @@ svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
 #wide[aria-pressed=false] path:last-child,#wide[aria-pressed=true] path:first-child{display:none}
 #flip{min-width:119px;justify-content:center}
 #flip svg{width:20px;transform:none}
-#notice{top:calc(270px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;padding:9px 15px;pointer-events:none}
+#diagnostics:not([hidden]){position:absolute;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:4px;top:calc(269px + env(safe-area-inset-top));right:clamp(16px,5vw,50px);width:119px;min-height:44px;padding:8px 10px;border-radius:24px;font-size:13px;font-weight:650;text-decoration:none;white-space:nowrap;color:white;background:#141126bd;backdrop-filter:blur(12px)}
+#diagnostics svg{transform:none;width:16px;flex:none}
+#diagnostics svg:last-child{width:10px;color:inherit}
+#notice{top:calc(320px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;padding:9px 15px;pointer-events:none}
 .toggle span{display:block;width:32px;height:19px;padding:3px;border-radius:12px;background:#ffffff40}
 .toggle span:before{content:"";display:block;width:13px;height:13px;background:white;border-radius:50%}
 .toggle[aria-pressed=true] span{background:#dcff80}
@@ -60,12 +63,16 @@ footer{font-size:14px}
 @media(max-width:360px){#status{font-size:12px;padding:8px 9px}#mode{font-size:12px;padding:13px 8px}}
 @media(orientation:landscape){#settings{right:max(5vw,env(safe-area-inset-right))}#mode{left:max(5vw,env(safe-area-inset-left))}}
 @media(max-height:540px){h1,small{display:none}p{margin-bottom:10px}section,footer{bottom:12px}}
+@media(orientation:landscape) and (max-height:540px){
+  #diagnostics:not([hidden]){top:65px;left:0;right:0;margin:auto}
+  #notice{top:45%}
+}
 @media(orientation:landscape) and (max-height:420px){
   header{padding-top:8px}
   #flip,.toggle{min-height:39px;top:49px}
   #arms,#hands{top:93px}
   #lockFront,#square{top:137px}
   #owner,#wide{top:181px}
-  #notice{top:45%}
+  #diagnostics:not([hidden]){top:49px;min-height:39px}
 }
 

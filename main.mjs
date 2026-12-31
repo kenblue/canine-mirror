@@ -17,7 +17,7 @@ const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
 const settings=get('settings'),square=get('square'),wide=get('wide')
 const owner=get('owner')
-const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner]
+const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner,get('diagnostics')]
 const subject=document.createElement('canvas'),subjectCtx=subject.getContext('2d')
 const snapshot=document.createElement('canvas'),snap=snapshot.getContext('2d')
 let ownerOnly=false,match,ownerStatus,checking=false,revision=0,ownerRequest
@@ -106,6 +106,7 @@ function showSettings(open){
   updateOverlay()
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
+get('diagnostics').onclick=()=>stop()
 function resetSubject(){
   filter=createTrackingFilter()
   fillScene=null
