@@ -1,0 +1,157 @@
+// Local AR test with the eight reported camera inputs and no physical camera.
+import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {chromium} from 'playwright-core'
+
+process.env.MIRROR_PORT='0'
+const {server}=await import('./server.mjs')
+if(!server.listening)await once(server,'listening')
+server.unref()
+const origin='https://127.0.0.1:'+server.address().port+'/'
+const browser=await chromium.launch({
+  executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']
+})
+try{
+  const page=await browser.newPage({viewport:{width:393,height:710},ignoreHTTPSErrors:true,isMobile:true,hasTouch:true})
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.route('**/*',route=>{
+    if(route.request().url().startsWith(origin)&&route.request().method()==='GET')return route.continue()
+    errors.push('Unexpected request outside local AR test')
+    return route.abort()
+  })
+  await page.addInitScript(()=>{
+    const devices=['前置超广角相机','后置三镜头','后置双广角镜头','后置超广角相机',
+      '后置双镜头','后置相机','前置相机','后置长焦相机'].map((label,i)=>({
+      label,kind:'videoinput',deviceId:'lens-'+i
+    }))
+    const streams=[]
+    const t=window.rearTest={opened:[],requests:[],ignored:0,ignore:false,audio:false,overlap:false}
+    t.active=()=>streams.filter(s=>s.active).length
+    navigator.mediaDevices.enumerateDevices=async()=>streams.length?devices:[]
+    navigator.mediaDevices.getSupportedConstraints=()=>({deviceId:true,facingMode:true,zoom:true})
+    const value=c=>c?.exact??c?.ideal??c
+    navigator.mediaDevices.getUserMedia=async({video,audio})=>{
+      if(audio)t.audio=true
+      if(t.active())t.overlap=true
+      const id=value(video.deviceId)
+      // A request for the default rear input would get the telephoto camera.
+      const device=id?devices.find(d=>d.deviceId===id):devices[value(video.facingMode)==='environment'?7:0]
+      if(!device)throw new DOMException('Missing camera','NotFoundError')
+      const {label,deviceId}=device
+      const rear=label.startsWith('后')
+      const range={min:[devices[1],devices[2]].includes(device)?0.5:1,max:10,step:.01}
+      let zoom=rear?2:1
+      t.opened.push({label,exact:video.deviceId?.exact,initial:zoom})
+      const source=document.createElement('canvas'),ctx=source.getContext('2d')
+      source.width=960
+      source.height=1280
+      const stream=source.captureStream(15)
+      streams.push(stream)
+      const track=stream.getVideoTracks()[0]
+      Object.defineProperty(track,'label',{value:label})
+      track.getSettings=()=>({deviceId,facingMode:rear?'environment':'user',
+        width:source.width,height:source.height,frameRate:30,zoom})
+      track.getCapabilities=()=>({deviceId,zoom:range,width:{min:1,max:4032},height:{min:1,max:3024}})
+      let constraints=video
+      track.getConstraints=()=>structuredClone(constraints)
+      track.applyConstraints=async request=>{
+        const target=value(request.zoom??request.advanced?.find(c=>c.zoom!=null)?.zoom)
+        if(typeof target==='number'){
+          t.requests.push({label,target})
+          if(target<range.min||target>range.max)throw new DOMException('Zoom unavailable','OverconstrainedError')
+          // A resolved promise alone is not confirmation of a zoom change.
+          if(t.ignore)t.ignored++
+          else setTimeout(()=>{if(stream.active)zoom=target},80)
+        }
+        constraints=request
+      }
+      function paint(){
+        if(!stream.active)return
+        ctx.fillStyle='#353a46'
+        ctx.fillRect(0,0,960,1280)
+        // Four distinct edges also catch accidental selfie mirroring.
+        ctx.fillStyle='#ff0000';ctx.fillRect(0,0,40,1280)
+        ctx.fillStyle='#0000ff';ctx.fillRect(920,0,40,1280)
+        ctx.fillStyle='#00ff00';ctx.fillRect(0,0,960,40)
+        ctx.fillStyle='#ffff00';ctx.fillRect(0,1240,960,40)
+        requestAnimationFrame(paint)
+      }
+      paint()
+      return stream
+    }
+  })
+  const click=id=>page.locator('#'+id).click()
+  const button=z=>page.locator('#rearZoom button[data-zoom="'+z+'"]')
+  const checkZoom=async target=>{
+    await page.waitForFunction(z=>{
+      const track=document.querySelector('video').srcObject?.getVideoTracks()[0]
+      const selected=document.querySelectorAll('#rearZoom button[aria-pressed=true]')
+      return document.querySelector('main.rear #flip:enabled')&&window.rearTest.active()===1&&
+        track?.label==='后置三镜头'&&track.getSettings().zoom===z&&
+        selected.length===1&&Number(selected[0].dataset.zoom)===z
+    },target)
+    assert.ok(await button(target).isVisible())
+  }
+  const checkFront=async()=>{
+    await page.waitForSelector('main:not(.rear) #flip:enabled')
+    assert.ok(await page.isHidden('#rearZoom'))
+    assert.ok(await page.isHidden('#rearFull'))
+    assert.equal(await page.evaluate(()=>document.querySelector('video').srcObject.getVideoTracks()[0].label),'前置相机')
+  }
+  await page.goto(origin)
+  await page.click('#start',{timeout:120000})
+  await page.click('#settings',{timeout:120000})
+  await checkFront()
+  await click('flip')
+  await checkZoom(1)
+  assert.deepEqual(await page.evaluate(()=>window.rearTest.opened.at(-1)),{label:'后置三镜头',exact:'lens-1',initial:2})
+  assert.ok(await page.isHidden('#wide')&&await page.isHidden('#square'))
+  assert.equal(await page.getAttribute('#rearFull','aria-pressed'),'false')
+  assert.equal(await page.locator('main.wide').count(),0)
+  await page.screenshot({path:'rear-gear.png'})
+  await click('settings')
+  assert.ok(await page.isHidden('#rearZoom')&&await page.isHidden('#rearFull'))
+  await click('settings')
+  for(const zoom of [.5,1,2]){
+    await button(zoom).click()
+    await checkZoom(zoom)
+  }
+  await click('rearFull')
+  await page.waitForFunction(()=>{
+    if(!document.querySelector('main.wide.rear #rearFull[aria-pressed=true]'))return false
+    const bg=document.querySelector('#background'),ctx=bg.getContext('2d')
+    const color=(x,y)=>[...ctx.getImageData(x,y,1,1).data].slice(0,3).map(n=>Number(n>180)).join('')
+    const x=bg.width/2,y=bg.height/2
+    return color(5,y)==='100'&&color(bg.width-5,y)==='001'&&color(x,5)==='010'&&color(x,bg.height-5)==='110'
+  })
+  const rect=await page.locator('#viewfinder').boundingBox()
+  assert.ok(Math.abs(rect.width-rect.height*.75)<1)
+  await checkZoom(2)
+  await click('rearFull')
+  await page.waitForSelector('main.rear:not(.wide)')
+  await click('flip')
+  await checkFront()
+  await click('flip')
+  await checkZoom(1)
+  // Some devices report support yet silently ignore every zoom request.
+  await page.evaluate(()=>window.rearTest.ignore=true)
+  await button(2).click()
+  await page.waitForFunction(()=>window.rearTest.ignored>0&&document.querySelector('#flip:enabled'))
+  await checkZoom(1)
+  assert.equal(await button(2).getAttribute('aria-pressed'),'false')
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  const state=await page.evaluate(()=>{
+    const t=window.rearTest
+    return {active:t.active(),overlap:t.overlap,audio:t.audio,requests:t.requests}
+  })
+  assert.ok(state.requests.every(r=>r.label==='后置三镜头'))
+  for(const z of [.5,1,2])assert.ok(state.requests.some(r=>r.target===z))
+  assert.deepEqual([state.active,state.overlap,state.audio],[0,false,false])
+  assert.deepEqual(errors,[])
+  console.log('Rear triple lens, verified zoom, full frame, settings, reset, ignored constraints and cleanup OK')
+}finally{
+  await browser.close()
+  server.close()
+}

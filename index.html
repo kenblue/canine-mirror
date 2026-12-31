@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <main>
@@ -27,10 +27,19 @@
 <path d="M10 10 3 3m0 7V3h7m4 11 7 7m0-7v7h-7"/>
 <path d="m3 3 7 7m0-7v7H3m18 11-7-7m0 7v-7h7"/>
 </svg>广角<span></span></button>
+<div id="rearZoom" role="group" aria-label="后置相机变焦" hidden>
+  <div class="zoom-info"><span id="rearName"></span><output id="rearValue" aria-label="实际倍率"></output></div>
+  <div class="zoom-steps">
+    <button data-zoom="0.5" aria-pressed="false">0.5×</button>
+    <button data-zoom="1" aria-pressed="false">1×</button>
+    <button data-zoom="2" aria-pressed="false">2×</button>
+  </div>
+</div>
+<button id="rearFull" class="toggle" aria-pressed="false" title="显示完整后置画面，保留相机原始宽高比" hidden>完整画面<span></span></button>
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
 <button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <button id="owner" class="toggle" aria-pressed="false" title="只在匹配本人时变身" hidden>仅本人<span></span></button>
-<a id="diagnostics" href="diagnostics.html?v=3" hidden>
+<a id="diagnostics" href="diagnostics.html?v=4" hidden>
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></svg>
 摄像头诊断
 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
@@ -42,7 +51,7 @@
 <footer hidden>
 <button id="mode" hidden>切换到影棚</button>
 <button id="photo" aria-label="拍照"></button>
-<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide lockFront owner diagnostics mode">
+<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide rearZoom rearFull lockFront owner diagnostics mode">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
 <path d="M10 2h4l.5 2.5 2 .85 2.15-1.4 2.8 2.8-1.4 2.15.85 2 2.1.5v3.2l-2.1.5-.85 2 1.4 2.15-2.8 2.8-2.15-1.4-2 .85L14 22h-4l-.5-2.5-2-.85-2.15 1.4-2.8-2.8 1.4-2.15-.85-2L1 12.6V9.4l2.1-.5.85-2-1.4-2.15 2.8-2.8 2.15 1.4 2-.85Z"/>
 <circle cx="12" cy="12" r="3.6"/>
@@ -50,5 +59,5 @@
 </button>
 </footer>
 </main>
-<script type="module" src="main.mjs?v=18.5"></script>
+<script type="module" src="main.mjs?v=18.6"></script>
 </body></html>

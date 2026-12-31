@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {widenCamera} from './wide.mjs'
 import {frontInputs,requestUltraFormat} from './portrait.mjs'
+import {openRear,rearInputs,rearZoomState,setRearZoom} from './rear.mjs'
 
 const zoom={min:.5,max:3}
 const resizeMode=['none','crop-and-scale']
@@ -171,4 +172,58 @@ test('no extra format requests for delivered 9:16 or square, cancellation or rea
   const back=camera({},()=>({}),{...front,facingMode:'environment'})
   await requestUltraFormat(back,{},()=>true,immediate)
   assert.deepEqual(back.calls,[])
+})
+
+test('rank multi-lens rear cameras above ordinary rear, never select a separate telephoto',()=>{
+  for(const [main,dual,triple] of [
+    ['后置相机','后置双广角镜头','后置三镜头'],
+    ['後置相機','後置雙廣角鏡頭','後置三鏡頭'],
+    ['Back Camera','Back Dual Wide Camera','Back Triple Camera']
+  ]){
+    const cameras=['前置相机',main,'Back Telephoto Camera',dual,'后置超广角相机',triple,'Front Triple Camera']
+      .map((label,id)=>({label,deviceId:String(id),kind:'videoinput'}))
+    assert.deepEqual(rearInputs(cameras),['5','3','1'])
+  }
+})
+
+test('recover from a stale rear camera ID and unsupported startup zoom option',async()=>{
+  let stopped=false
+  const fake=label=>({getVideoTracks:()=>[{getSettings:()=>({facingMode:'environment',deviceId:label})}],
+    getTracks:()=>[{stop(){stopped=true}}]})
+  const actual=fake('dual')
+  const media={
+    getSupportedConstraints:()=>({zoom:true}),
+    async getUserMedia({video,audio}){
+      assert.equal(audio,false)
+      if(video.zoom)throw new TypeError()
+      if(video.deviceId.exact==='triple')return fake('wrong')
+      assert.equal(stopped,true)
+      return actual
+    }
+  }
+  assert.equal(await openRear(media,['triple','dual'],{},()=>true),actual)
+})
+
+test('no further attempts on permission denial',async()=>{
+  let calls=0
+  const media={async getUserMedia(){calls++;throw new DOMException('denied','NotAllowedError')}}
+  await assert.rejects(openRear(media,['triple','dual'],{},()=>true),{name:'NotAllowedError'})
+  assert.equal(calls,1)
+})
+
+test('skip out of range, front and cancelled changes and allow exact-only zoom',async()=>{
+  const rear={...front,facingMode:'environment',zoom:2}
+  const t=camera({zoom:{min:1,max:3}},request=>{
+    if(request.advanced)throw new TypeError()
+    return {zoom:request.zoom.exact}
+  },rear)
+  assert.equal(rearZoomState(t).canSet(.5),false)
+  assert.equal(await setRearZoom(t,.5,()=>true),2)
+  await setRearZoom(t,1,()=>false)
+  assert.equal(t.calls.length,0)
+  assert.equal(await setRearZoom(t,1,()=>true),1)
+  assert.equal(t.calls.length,2)
+  const selfie=camera({zoom},()=>({}))
+  await setRearZoom(selfie,1,()=>true)
+  assert.equal(selfie.calls.length,0)
 })

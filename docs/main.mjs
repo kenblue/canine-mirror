@@ -1,6 +1,7 @@
 import {createRig,downloadModel} from './rig.mjs?v=18'
 import {widenCamera} from './wide.mjs?v=1'
 import {frontInputs,frontKind,matchesUltraFormat,requestUltraFormat} from './portrait.mjs?v=2'
+import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=1'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -17,6 +18,8 @@ version.textContent='V'+new URL(import.meta.url).searchParams.get('v')
 const background=get('background'),ctx=background.getContext('2d')
 const points=get('points'),overlay=get('landmarks'),pen=overlay.getContext('2d'),expressions=get('expressions')
 const settings=get('settings'),square=get('square'),wide=get('wide')
+const rearFull=get('rearFull'),rearZoom=get('rearZoom')
+const presets=rearZoom.querySelectorAll('button[data-zoom]')
 const owner=get('owner')
 const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner,get('diagnostics')]
 const subject=document.createElement('canvas'),subjectCtx=subject.getContext('2d')
@@ -54,12 +57,56 @@ function resize(){
   }else rig?.preview()
 }
 function updateFraming(){
-  const mode=live&&facing==='user'?frontFrame:'cover'
+  const mode=!live?'cover':facing==='user'?frontFrame:
+    rearFull.getAttribute('aria-pressed')==='true'?'wide':'cover'
   if(activeFrame===mode)return
   activeFrame=mode
   stage.classList.toggle('square',mode==='square')
   stage.classList.toggle('wide',mode==='wide')
   resize()
+}
+const zoomText=value=>value==null?'倍率未报告':Number(value.toFixed(3))+'×'
+function updateRearControls(){
+  const visible=live&&facing==='environment'&&settings.getAttribute('aria-expanded')==='true'
+  rearFull.hidden=rearZoom.hidden=!visible
+  if(!visible)return
+  const track=stream.getVideoTracks()[0]
+  const {zoom,canSet}=rearZoomState(track)
+  const name=track.label||'后置相机'
+  get('rearName').textContent=name
+  get('rearValue').textContent=zoomText(zoom)
+  rearFull.disabled=flip.disabled
+  for(const button of presets){
+    const target=Number(button.dataset.zoom)
+    button.disabled=flip.disabled||!canSet(target)
+    button.setAttribute('aria-pressed',String(atZoom(zoom,target)))
+  }
+}
+rearFull.onclick=()=>{
+  if(!live||facing!=='environment'||flip.disabled)return
+  rearFull.setAttribute('aria-pressed',String(rearFull.getAttribute('aria-pressed')!=='true'))
+  updateFraming()
+}
+for(const button of presets)button.onclick=async()=>{
+  if(!live||facing!=='environment'||flip.disabled||button.disabled)return
+  const current=session,track=stream.getVideoTracks()[0],target=Number(button.dataset.zoom)
+  if(atZoom(track.getSettings().zoom,target))return
+  clearTimeout(noticeTimer)
+  notice.hidden=true
+  revision++
+  get('photo').disabled=flip.disabled=wide.disabled=true
+  updateRearControls()
+  try{
+    const actual=await setRearZoom(track,target,()=>current===session)
+    if(current===session&&!atZoom(actual,target))showNotice('未切到 '+target+'×，'+(actual==null?'相机未报告倍率':'当前 '+zoomText(actual)))
+  }finally{
+    if(current===session){
+      flip.disabled=wide.disabled=false
+      updateRearControls()
+      // Discard old pose, mask and identity before drawing the new view.
+      resize()
+    }
+  }
 }
 function updateLensInfo(){
   const info=get('lensInfo')
@@ -83,6 +130,7 @@ function showWideStatus(){
 video.addEventListener('resize',()=>{
   if(!live||wide.disabled||!video.videoWidth||!video.videoHeight)return
   updateLensInfo()
+  updateRearControls()
   if(activeFrame!=='cover')resize()
   schedulePortraitCheck()
 })
@@ -166,6 +214,7 @@ function showSettings(open){
   settings.setAttribute('aria-expanded',String(open))
   for(const element of menuControls)element.hidden=!open
   square.hidden=wide.hidden=!open||facing!=='user'
+  updateRearControls()
   updateLensInfo()
   updateOverlay()
 }
@@ -264,6 +313,7 @@ function releaseCamera(){
   clearTimeout(portraitTimer)
   usingUltra=retried=false
   get('lensInfo').hidden=true
+  rearFull.hidden=rearZoom.hidden=true
   match=ownerRequest=null
   snapshot.width=subject.width=0
   live=false
@@ -308,7 +358,10 @@ function fail(error){
   intro.querySelector('p').textContent=!navigator.mediaDevices?'请使用受信任的 HTTPS 地址打开页面':error.name==='NotAllowedError'?'请在浏览器设置中允许相机访问，再试一次':'请检查相机和浏览器支持，刷新后重试'
 }
 async function findLenses(){
-  try{return frontInputs(await navigator.mediaDevices.enumerateDevices())}
+  try{
+    const devices=await navigator.mediaDevices.enumerateDevices()
+    return {...frontInputs(devices),rear:rearInputs(devices)}
+  }
   catch{return {}}
 }
 async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelected(),fallback=false}={}){
@@ -328,7 +381,13 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   }
   let camera
   try{
-    camera=await navigator.mediaDevices.getUserMedia({audio:false,video:options})
+    if(front)camera=await navigator.mediaDevices.getUserMedia({audio:false,video:options})
+    else{
+      const ids=lenses?.rear?.length?lenses.rear:(await findLenses()).rear
+      if(current!==session)return false
+      camera=await openRear(navigator.mediaDevices,ids,options,()=>current===session)
+      if(!camera)return false
+    }
   }catch(error){
     if(current!==session)return false
     // If the regular device ID has expired, keep the default front usable.
@@ -366,7 +425,11 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   usingUltra=facing==='user'&&wantWide&&!!lenses?.ultra&&
     (deviceId?deviceId===lenses.ultra:frontKind(track.label)==='ultra')
   if(ultra&&!usingUltra)throw new Error('无法确认前置超广角镜头')
-  if(usingUltra){
+  if(facing==='environment'){
+    const actual=await setRearZoom(track,1,()=>current===session)
+    if(current!==session)return false
+    if(actual!=null&&!atZoom(actual,1))showNotice('后置相机未切到 1×，当前 '+zoomText(actual))
+  }else if(usingUltra){
     await requestUltraFormat(track,video,()=>current===session,{square:squareSelected()})
     if(current!==session)return false
     retried=!matchesUltraFormat(video,squareSelected())
@@ -388,8 +451,8 @@ function resumeCamera(){
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
   controls.hidden=false
-  showSettings(settings.getAttribute('aria-expanded')==='true')
   wide.disabled=square.disabled=flip.disabled=false
+  showSettings(settings.getAttribute('aria-expanded')==='true')
   get('photo').disabled=true
   intro.hidden=version.hidden=true
   lastTime=-1

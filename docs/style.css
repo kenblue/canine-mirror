@@ -31,6 +31,16 @@ svg{width:26px;color:#dcff80;transform:rotate(-15deg)}
 #wide svg{width:16px;height:16px;transform:none;flex:none}
 #wide span{margin-left:auto}
 #wide[aria-pressed=false] path:last-child,#wide[aria-pressed=true] path:first-child{display:none}
+#rearZoom,#rearFull{position:absolute;left:clamp(16px,5vw,50px);right:auto;width:148px}
+#rearZoom{top:calc(167px + env(safe-area-inset-top));z-index:1;background:#141126d9;backdrop-filter:blur(14px);border-radius:22px;padding:10px 6px 6px;font-variant-numeric:tabular-nums}
+.zoom-info,.zoom-steps{display:flex;align-items:center;justify-content:space-between}
+.zoom-info{padding:0 6px;margin-bottom:6px;gap:5px;font-size:12px;line-height:18px;font-weight:600}
+#rearName{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#rearValue{color:#dcff80;flex:none}
+.zoom-steps button{width:44px;height:44px;padding:0;background:#ffffff16;font-size:14px;backdrop-filter:none}
+.zoom-steps button[aria-pressed=true]{background:#dcff80;color:#191c12}
+.zoom-steps button:disabled[aria-pressed=false]{opacity:.42}
+#rearFull{top:calc(258px + env(safe-area-inset-top))}
 #flip{min-width:119px;justify-content:center}
 #flip svg{width:20px;transform:none}
 #diagnostics:not([hidden]){position:absolute;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:4px;top:calc(269px + env(safe-area-inset-top));right:clamp(16px,5vw,50px);width:119px;min-height:44px;padding:8px 10px;border-radius:24px;font-size:13px;font-weight:650;text-decoration:none;white-space:nowrap;color:white;background:#141126bd;backdrop-filter:blur(12px)}
@@ -70,6 +80,8 @@ footer{font-size:14px}
   #notice{top:45%}
 }
 @media(orientation:landscape) and (max-height:420px){
+  #rearZoom{top:137px;padding-block:5px}
+  #rearFull{top:222px}
   #lensInfo{top:225px}
   header{padding-top:8px}
   #flip,.toggle{min-height:39px;top:49px}
@@ -77,5 +89,8 @@ footer{font-size:14px}
   #lockFront,#square{top:137px}
   #owner,#wide{top:181px}
   #diagnostics:not([hidden]){top:49px;min-height:39px}
+}
+@media(orientation:landscape) and (max-height:340px){
+  #rearFull{top:137px;left:calc(5vw + 156px);width:119px}
 }
 
