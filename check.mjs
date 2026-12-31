@@ -109,7 +109,7 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.1':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
    return page
  }
@@ -722,6 +722,7 @@ try{
      const ctx=input.getContext('2d')
      window.lenses=[]
      window.cameras=[]
+     window.zoomChanges=[]
      navigator.mediaDevices.getUserMedia=async({video,audio})=>{
        if(audio||window.cameras.some(s=>s.active))throw Error('Previous camera still active or microphone requested')
        const facing=video.facingMode.exact||video.facingMode
@@ -733,7 +734,14 @@ try{
        window.cameras.push(stream)
        const track=stream.getVideoTracks()[0]
        const settings=track.getSettings.bind(track)
-       track.getSettings=()=>({...settings(),facingMode:facing,deviceId:facing})
+       let zoom=1
+       track.getSettings=()=>({...settings(),facingMode:facing,deviceId:facing,zoom})
+       track.getCapabilities=()=>({zoom:{min:.5,max:2}})
+       track.applyConstraints=async constraints=>{
+         if(facing!=='user')throw Error('Wide zoom applied to rear camera')
+         zoom=constraints.advanced[0].zoom
+         window.zoomChanges.push(zoom)
+       }
        function draw(){
          if(!stream.active)return
          if(window.squareSource){
@@ -747,13 +755,17 @@ try{
            ctx.drawImage(img,55,0,402,630,0,0,input.width,input.height)
          }else ctx.drawImage(img,0,0)
          if(window.markEdges){
+           // Mark the edges of the expected crop, not the uncropped sensor.
+           const w=Math.min(input.width,input.height*window.markEdges)
+           const h=w/window.markEdges
+           const x=(input.width-w)/2,y=(input.height-h)/2
            ctx.fillStyle='#ff0000'
-           ctx.fillRect(0,0,14,input.height)
+           ctx.fillRect(x,y,14,h)
            ctx.fillStyle='#00ff00'
-           ctx.fillRect(input.width-14,0,14,input.height)
+           ctx.fillRect(x+w-14,y,14,h)
            ctx.fillStyle='#0000ff'
-           ctx.fillRect(0,0,input.width,14)
-           ctx.fillRect(0,input.height-14,input.width,14)
+           ctx.fillRect(x,y,w,14)
+           ctx.fillRect(x,y+h-14,w,14)
          }
          requestAnimationFrame(draw)
        }
@@ -932,22 +944,23 @@ try{
    assert.ok(await page.evaluate(()=>document.querySelector('#avatar').clientHeight>document.querySelector('#avatar').clientWidth))
    console.log('Square framing, mirrored PNG, toggle and lens switching OK')
    await page.setViewportSize({width:390,height:710})
-   await page.evaluate(()=>{window.markEdges=true;window.framesSeen=0})
+   await page.evaluate(()=>{window.markEdges=9/16;window.framesSeen=0})
    await page.click('#wide')
    const checkWide=async()=>{
      await page.waitForFunction(()=>window.framesSeen>=4&&document.querySelector('main.wide #photo:enabled'))
      assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
      assert.equal(await page.getAttribute('#square','aria-pressed'),'false')
      return page.evaluate(()=>{
-       const {videoWidth:w,videoHeight:h}=document.querySelector('video')
+       const w=9,h=16
        const scale=Math.min(innerWidth/w,innerHeight/h)
        for(const c of document.querySelectorAll('#viewfinder canvas')){
          const rect=c.getBoundingClientRect()
          if(Math.abs(rect.width-w*scale)>1||Math.abs(rect.height-h*scale)>1||
             Math.abs(rect.left*2+rect.width-innerWidth)>1||Math.abs(rect.top*2+rect.height-innerHeight)>1||
-            Math.abs(c.width-c.height*w/h)>1)throw Error('Mismatched wide layer '+c.id)
+            c.width*h!==c.height*w)throw Error('Mismatched wide layer '+c.id)
        }
-       return [w,h]
+       const avatar=document.querySelector('#avatar')
+       return [avatar.width,avatar.height]
      })
    }
    const wideSize=await checkWide()
@@ -975,10 +988,13 @@ try{
    await page.click('#settings')
    await checkMenu(false)
    await page.screenshot({path:'wide.png'})
-   const [widePhoto]=await Promise.all([page.waitForEvent('download'),page.click('#photo')])
-   const widePNG=readFileSync(await widePhoto.path())
-   assert.deepEqual([widePNG.readUInt32BE(16),widePNG.readUInt32BE(20)],wideSize)
-   assert.deepEqual(await page.evaluate(edgeColors,widePNG.toString('base64')),['green','red','blue','blue'])
+   const checkWidePhoto=async expected=>{
+     const [photo]=await Promise.all([page.waitForEvent('download'),page.click('#photo')])
+     const png=readFileSync(await photo.path())
+     assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],expected)
+     assert.deepEqual(await page.evaluate(edgeColors,png.toString('base64')),['green','red','blue','blue'])
+   }
+   await checkWidePhoto(wideSize)
    await page.evaluate(()=>window.markEdges=false)
    await page.click('#settings')
    await page.setViewportSize({width:710,height:390})
@@ -989,11 +1005,31 @@ try{
    await page.click('#flip')
    await checkLens(false)
    await checkWide()
+   await page.evaluate(()=>{window.markEdges=1;window.framesSeen=0})
    await page.click('#square')
+   const wideSide=await checkSquare()
+   await page.waitForFunction(()=>window.framesSeen>=4)
+   assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
+   assert.deepEqual(await page.evaluate(edgeColors),['red','green','blue','blue'])
+   await page.waitForSelector('#notice',{state:'hidden'})
+   await page.screenshot({path:'wide-square.png'})
+   await checkWidePhoto([wideSide,wideSide])
+   await page.evaluate(()=>window.markEdges=false)
+   await page.click('#square')
+   assert.deepEqual(await checkWide(),wideSize)
+   assert.deepEqual(await page.evaluate(()=>window.zoomChanges),[.5,.5])
+   await page.click('#square')
+   await page.click('#wide')
    await checkSquare()
    assert.equal(await page.getAttribute('#wide','aria-pressed'),'false')
+   await page.click('#wide')
+   await checkSquare()
+   assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
+   await page.click('#wide')
    await page.click('#square')
-   console.log('Full wide frame, mirrored PNG, rotation, lens and square toggles OK',wideSize)
+   assert.deepEqual(await page.evaluate(()=>window.zoomChanges),[.5,.5,1,.5,1])
+   assert.equal(await page.locator('main.square,main.wide').count(),0)
+   console.log('Wide 9:16 and 1:1, mirrored PNG, rotation, lens and independent toggles OK',wideSize,wideSide)
    await page.evaluate(()=>window.missingRear=true)
    await page.click('#flip')
    await page.waitForSelector('#notice:visible')

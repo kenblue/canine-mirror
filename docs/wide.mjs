@@ -1,5 +1,4 @@
-// Request a wider view only on the active front track. The display can
-// still fit the full source when the browser exposes no camera controls.
+// Request a wider front-camera source independently of the output crop.
 export async function widenCamera(track){
   if(!track?.applyConstraints||!track.getCapabilities)return
   try{
@@ -31,8 +30,8 @@ export async function widenCamera(track){
       }
     }
     if(track.readyState==='ended'||!caps.resizeMode?.includes('none'))return
-    // Prefer a native, less elongated format. Never force a square crop
-    // on a browser that cannot distinguish it from a native format.
+    // Both 9:16 and 1:1 benefit from an uncropped source. Never trade a
+    // portrait source for a landscape one just because it's closer to square.
     const aspect=s=>Math.min(s.width,s.height)/Math.max(s.width,s.height)
     if(before.resizeMode==='none'&&aspect(before)===1)return
     const reset=()=>track.applyConstraints(original)
@@ -41,8 +40,12 @@ export async function widenCamera(track){
       width:{ideal:1280},height:{ideal:1280}
     })
     const after=track.getSettings()
-    if(after.resizeMode==='none'&&aspect(after)>=aspect(before)&&
-      (before.resizeMode==='crop-and-scale'||aspect(after)>aspect(before))){
+    const wasLandscape=before.width>before.height
+    const landscape=after.width>after.height
+    const betterFormat=aspect(after)>=aspect(before)&&
+      (before.resizeMode==='crop-and-scale'||aspect(after)>aspect(before))
+    const preferPortrait=wasLandscape&&!landscape
+    if(after.resizeMode==='none'&&(preferPortrait||(wasLandscape===landscape&&betterFormat))){
       return {zoomed:false,reset}
     }
     await reset()
