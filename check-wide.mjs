@@ -64,7 +64,7 @@ for(const behavior of ['denied','ignored','unavailable']){
   })
 }
 
-test('rejecting camera controls leaves the original source available',async()=>{
+test('rejecting camera controls leaves full-frame display available',async()=>{
   const track=camera({zoom,resizeMode},()=>{throw new Error('Constraint rejected')})
   assert.equal(await widenCamera(track),undefined)
   assert.ok(track.calls.some(o=>o.resizeMode?.exact==='none'))
@@ -86,23 +86,6 @@ test('undo a narrower native format instead of losing more of the frame',async()
   assert.equal(track.calls.length,2)
   assert.deepEqual(track.calls.at(-1),original)
   assert.deepEqual(track.getSettings(),front)
-})
-
-test('avoid changing a portrait feed to a more square but landscape one',async()=>{
-  const track=camera({resizeMode},options=>options.resizeMode?
-    {resizeMode:'none',width:1440,height:1280}:front)
-  assert.equal(await widenCamera(track),undefined)
-  assert.deepEqual(track.getSettings(),front)
-})
-
-test('accept an uncropped portrait source in place of a landscape feed',async()=>{
-  const landscape={...front,width:1280,height:960}
-  const track=camera({resizeMode},options=>options.resizeMode?
-    {resizeMode:'none',width:720,height:1280}:landscape,landscape)
-  const change=await widenCamera(track)
-  assert.equal(track.getSettings().width,720)
-  await change.reset()
-  assert.deepEqual(track.getSettings(),landscape)
 })
 
 test('never modify a rear camera or an already wide native square front camera',async()=>{

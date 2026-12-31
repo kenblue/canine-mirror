@@ -124,7 +124,7 @@ try{
   await page.click('#owner')
   assert.equal(await page.getAttribute('#owner','aria-pressed'),'true')
   assert.equal(await page.locator('dialog[open]').count(),0)
-  async function verify(scene,active,expectedStatus='等待本人入镜'){
+  async function verify(scene,active,side=scene){
     const before=await page.evaluate(s=>{window.scene=s;return window.n},scene)
     await page.waitForFunction(([before,active])=>{
       if(window.n<before+6)return false
@@ -136,22 +136,18 @@ try{
     if(active){
       assert.equal(result.faces,2)
       assert.equal(result.changed,0)
-      assert.ok(result[scene]>500)
-      assert.equal(result[scene==='left'?'right':'left'],0)
-      assert.ok((result.mesh<.5)===(scene==='left')&&(result.pose<.5)===(scene==='left'))
+      assert.ok(result[side]>500)
+      assert.equal(result[side==='left'?'right':'left'],0)
+      assert.ok((result.mesh<.5)===(side==='left')&&(result.pose<.5)===(side==='left'))
     }else{
       if(scene==='singleOther')assert.equal(result.faces,1)
       assert.equal(result.left+result.right,0)
-      assert.equal(result.status,expectedStatus)
+      assert.equal(result.status,'等待本人入镜')
     }
   }
   await verify('left',true)
   await verify('right',true)
   await page.click('#wide')
-  // Both faces in this landscape fixture sit outside the 9:16 center crop.
-  await verify('right',false,'请移到画面内')
-  await page.click('#square')
-  assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
   await verify('left',true)
   await verify('right',true)
   await page.click('#points')
@@ -161,7 +157,7 @@ try{
   await verify('both',false)
   await verify('empty',false)
   await page.click('#points')
-  await page.click('#wide')
+  await page.click('#square')
   await verify('left',true)
   await page.click('#flip')
   await page.waitForFunction(()=>document.querySelector('main').classList.contains('rear'))
@@ -170,11 +166,6 @@ try{
   await verify('other',false)
   await page.click('#mode')
   await page.setViewportSize({width:390,height:844})
-  await page.click('#flip')
-  await page.waitForSelector('main.square #wide:visible')
-  await page.click('#square')
-  await page.click('#wide')
-  await page.waitForSelector('main.wide:not(.square)')
   await page.evaluate(()=>{window.scene=0;window.vertical()})
   for(let i=0;i<images.length-1;i++){
     const before=await page.evaluate(i=>{window.scene=i;return window.n},i)

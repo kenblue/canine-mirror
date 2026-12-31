@@ -1,5 +1,5 @@
 import {createRig,downloadModel} from './rig.mjs?v=18'
-import {widenCamera} from './wide.mjs?v=2'
+import {widenCamera} from './wide.mjs?v=1'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -28,17 +28,17 @@ let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,sessi
 let maskData,filter,fillScene
 let videoCallback=false
 let facing='user',noticeTimer
-let activeFrame='cover',restoreCamera
-const pressed=button=>button.getAttribute('aria-pressed')==='true'
+let frontFrame='cover',activeFrame='cover',restoreCamera
 let trackArms=true,trackHands=true
 
 function resize(){
   revision++
   const w=video.videoWidth,h=video.videoHeight
-  if(activeFrame==='portrait'&&w&&h){
-    // Keep all output layers and the PNG exactly 9:16 even for a landscape feed.
-    const unit=Math.max(1,Math.floor(Math.min(w/9,h/16,80)))
-    rig?.resize(9*unit,16*unit)
+  if(activeFrame==='wide'&&w&&h){
+    // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
+    stage.style.setProperty('--source-ratio',String(w/h))
+    const scale=Math.min(1,1280/Math.max(w,h))
+    rig?.resize(Math.round(w*scale),Math.round(h*scale))
   }else rig?.resize(activeFrame==='square'?Math.min(w,h,1280):0)
   const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
   overlay.width=background.width=Math.round(avatar.width*factor)
@@ -50,13 +50,11 @@ function resize(){
   }else rig?.preview()
 }
 function updateFraming(){
-  const front=live&&facing==='user'
-  const isWide=front&&pressed(wide)
-  const mode=front&&pressed(square)?'square':isWide?'portrait':'cover'
-  if(activeFrame===mode&&stage.classList.contains('wide')===isWide)return
+  const mode=live&&facing==='user'?frontFrame:'cover'
+  if(activeFrame===mode)return
   activeFrame=mode
   stage.classList.toggle('square',mode==='square')
-  stage.classList.toggle('wide',isWide)
+  stage.classList.toggle('wide',mode==='wide')
   resize()
 }
 video.addEventListener('resize',()=>{
@@ -141,20 +139,10 @@ function showNotice(message){
   notice.hidden=false
   noticeTimer=setTimeout(()=>{notice.hidden=true},3000)
 }
-function showWideFormat(){
-  const format=pressed(square)?'1:1 正方形':'9:16 竖屏'
-  showNotice(restoreCamera?.zoomed?'已拉远镜头 · '+format:format)
-}
-square.onclick=()=>{
-  if(!live||facing!=='user'||square.disabled)return
-  square.setAttribute('aria-pressed',String(!pressed(square)))
-  updateFraming()
-  if(pressed(wide))showWideFormat()
-}
-wide.onclick=async()=>{
+async function toggleFrame(mode){
   if(!live||facing!=='user'||wide.disabled)return
   const current=session
-  const enable=!pressed(wide)
+  const next=frontFrame===mode?'cover':mode
   revision++
   get('photo').disabled=true
   wide.disabled=square.disabled=flip.disabled=true
@@ -162,7 +150,7 @@ wide.onclick=async()=>{
   notice.hidden=true
   let restore
   try{
-    if(enable)restore=await widenCamera(stream.getVideoTracks()[0])
+    if(next==='wide')restore=await widenCamera(stream.getVideoTracks()[0])
     else if(restoreCamera)await restoreCamera.reset()
   }catch{
     if(current===session)showNotice('镜头未能恢复，请切换镜头后再试')
@@ -171,10 +159,14 @@ wide.onclick=async()=>{
   }
   if(current!==session||!live)return
   restoreCamera=restore
-  wide.setAttribute('aria-pressed',String(enable))
+  frontFrame=next
+  square.setAttribute('aria-pressed',String(next==='square'))
+  wide.setAttribute('aria-pressed',String(next==='wide'))
   updateFraming()
-  if(enable)showWideFormat()
+  if(next==='wide')showNotice(restore?.zoomed?'已拉远镜头，显示完整画面':'已显示前置相机的完整画面')
 }
+square.onclick=()=>toggleFrame('square')
+wide.onclick=()=>toggleFrame('wide')
 points.onclick=()=>{
   points.setAttribute('aria-pressed',String(points.getAttribute('aria-pressed')!=='true'))
   updateOverlay()
@@ -255,7 +247,7 @@ async function openCamera(target,current,strict=false,oldId){
   await video.play()
   if(current!==session)return false
   facing=facingMode||target
-  if(facing==='user'&&pressed(wide)){
+  if(facing==='user'&&frontFrame==='wide'){
     const restore=await widenCamera(track)
     if(current!==session)return false
     restoreCamera=restore
@@ -514,9 +506,9 @@ async function tick(){
     if(!tracker)return
     const now=performance.now()
     input.drawImage(video,0,0,frame.width,frame.height)
-    // Use one centered crop for the camera, landmarks, rig and owner bounds.
-    const crop=Math.max(1,background.width/background.height/ratio)
-    const h=background.height*crop,w=h*ratio
+    const full=activeFrame==='wide'
+    const crop=full?1:Math.max(1,background.width/background.height/ratio)
+    const h=background.height*crop,w=full?background.width:h*ratio
     const box=[(background.width-w)/2,(background.height-h)/2,w,h]
     let zone,clip
     if(ownerOnly){
