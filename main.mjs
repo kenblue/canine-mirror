@@ -1,6 +1,6 @@
 import {createRig,downloadModel} from './rig.mjs?v=18'
 import {widenCamera} from './wide.mjs?v=1'
-import {frontInputs,frontKind,preferPortrait} from './portrait.mjs?v=1'
+import {frontInputs,frontKind,matchesUltraFormat,requestUltraFormat} from './portrait.mjs?v=2'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -75,8 +75,9 @@ function showWideStatus(){
     return
   }
   const w=video.videoWidth,h=video.videoHeight
-  showNotice(squareSelected()?'前置超广角 · 正方形取景':
-    h>w?'前置超广角 · 竖向 '+w+' × '+h:
+  showNotice(squareSelected()?(w===h?'前置超广角 · 正方形':'相机未返回正方形，已居中取景'):
+    matchesUltraFormat(video,false)?'前置超广角 · 竖向 9:16':
+    h>w?'未收到 9:16，已保留竖向 '+w+' × '+h:
     '相机返回'+(w===h?'方形':'横向')+'，已保留完整画面')
 }
 video.addEventListener('resize',()=>{
@@ -85,28 +86,37 @@ video.addEventListener('resize',()=>{
   if(activeFrame!=='cover')resize()
   schedulePortraitCheck()
 })
-// Limit retries when a camera changes orientation after playback starts.
+// Reconfigure the same lens for a square capture or a return to 9:16.
+async function changeUltraFormat(squareMode,retry=false){
+  clearTimeout(portraitTimer)
+  const current=session
+  revision++
+  get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
+  try{
+    await requestUltraFormat(stream.getVideoTracks()[0],video,
+      ()=>current===session&&(!retry||innerWidth<innerHeight),{square:squareMode})
+  }catch{
+    // Keep the frame the camera can still deliver.
+  }finally{
+    if(current===session){
+      retried=retry||!matchesUltraFormat(video,squareMode)
+      wide.disabled=square.disabled=flip.disabled=false
+      selectFrame(true,squareMode)
+      if(retry)resize()
+      else updateFraming()
+      updateLensInfo()
+      showWideStatus()
+    }
+  }
+}
+// Retry once if Safari changes orientation or drops back to 3:4 after startup.
 function schedulePortraitCheck(){
   clearTimeout(portraitTimer)
-  if(!live||!usingUltra||retried||wide.disabled||innerWidth>=innerHeight||video.videoHeight>video.videoWidth)return
-  portraitTimer=setTimeout(async()=>{
-    if(!live||!usingUltra||wide.disabled||innerWidth>=innerHeight||video.videoHeight>video.videoWidth)return
-    const current=session
-    retried=true
-    revision++
-    get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
-    try{
-      await preferPortrait(stream.getVideoTracks()[0],video,()=>current===session&&innerWidth<innerHeight)
-    }catch{
-      // Keep the last delivered frame size if camera control disappears.
-    }finally{
-      if(current===session){
-        wide.disabled=square.disabled=flip.disabled=false
-        resize()
-        updateLensInfo()
-        showWideStatus()
-      }
-    }
+  const needsRetry=()=>live&&usingUltra&&!retried&&!wide.disabled&&innerWidth<innerHeight&&
+    !matchesUltraFormat(video,squareSelected())
+  if(!needsRetry())return
+  portraitTimer=setTimeout(()=>{
+    if(needsRetry())changeUltraFormat(squareSelected(),true)
   },500)
 }
 window.matchMedia('(orientation: portrait)').addEventListener('change',()=>{
@@ -204,9 +214,9 @@ async function toggleFrame(mode){
   // A dedicated lens and the square viewfinder can operate independently.
   if(lenses?.ultra){
     if(mode==='wide')return switchCamera('user',!wideSelected())
+    if(usingUltra)return changeUltraFormat(!squareSelected())
     selectFrame(wideSelected(),!squareSelected())
     updateFraming()
-    if(usingUltra)showWideStatus()
     return
   }
   const current=session
@@ -312,7 +322,7 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   const ultra=!!id&&wantWide
   const options={
     facingMode:strict?{exact:target}:target,
-    width:{ideal:ultra?1080:960},height:{ideal:ultra?1920:1280},
+    width:{ideal:960},height:{ideal:1280},
     ...(front?{resizeMode:{ideal:'none'}}:{}),
     ...(id?{deviceId:{exact:id}}:{})
   }
@@ -357,9 +367,9 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
     (deviceId?deviceId===lenses.ultra:frontKind(track.label)==='ultra')
   if(ultra&&!usingUltra)throw new Error('无法确认前置超广角镜头')
   if(usingUltra){
-    await preferPortrait(track,video,()=>current===session)
+    await requestUltraFormat(track,video,()=>current===session,{square:squareSelected()})
     if(current!==session)return false
-    retried=video.videoHeight<=video.videoWidth
+    retried=!matchesUltraFormat(video,squareSelected())
   }else if(facing==='user'&&wantWide){
     const restore=await widenCamera(track)
     if(current!==session)return false
@@ -412,7 +422,7 @@ async function switchCamera(target,wantWide=wideSelected()){
   const oldId=stream.getVideoTracks()[0].getSettings().deviceId
   // Some phones only grant a new lens after the previous track has stopped.
   releaseCamera()
-  status.textContent=target==='user'&&wantWide?'尝试竖向广角…':'切换镜头中…'
+  status.textContent=target==='user'&&wantWide?(squareSelected()?'尝试正方形广角…':'尝试竖向广角…'):'切换镜头中…'
   try{
     if(!await openCamera(target,current,{strict:true,oldId,wantWide}))return
     if(target==='user')selectFrame(wantWide,squareSelected())

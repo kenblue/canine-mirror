@@ -18,7 +18,7 @@ export function frontInputs(devices){
 }
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-async function settle(video,alive){
+async function settle(video,alive,square){
   // Track settings can temporarily say "portrait" before frames arrive
   // with rotation metadata. Measure the element used for tracking/photos.
   let last='',same=0
@@ -28,13 +28,22 @@ async function settle(video,alive){
     const size=w+'x'+h
     same=w&&h&&size===last&&video.readyState>=2?same+1:0
     last=size
-    if(same>=4)return
+    // An old 3:4 frame may still be stable briefly after an HD request.
+    if(same>=4&&(square===undefined||matchesUltraFormat(video,square)))return
+    if(same>=9)return
   }
 }
 
-export async function preferPortrait(track,video,alive,settled=settle){
+// The video element is the source for the AR scene. Track dimensions may
+// refer to the camera's pre-rotation buffer, especially during a switch.
+export function matchesUltraFormat(video,square){
+  const w=video.videoWidth,h=video.videoHeight
+  return w>0&&h>0&&(square?w===h:w*16===h*9)
+}
+
+export async function requestUltraFormat(track,video,alive,{square=false,settled=settle}={}){
   if(!alive())return
-  const portrait=()=>video.videoWidth>0&&video.videoHeight>video.videoWidth
+  const matches=()=>matchesUltraFormat(video,square)
   const initial=track.getSettings()
   if(initial.facingMode==='environment')return
   const original=track.getConstraints?.()??{}
@@ -47,25 +56,33 @@ export async function preferPortrait(track,video,alive,settled=settle){
     }
   }
   await settled(video,alive)
-  if(!alive()||portrait()||!track.applyConstraints)return
+  if(!alive()||matches()||!track.applyConstraints)return
 
   let changed=false
-  // Try portrait presets first. Some devices apply rotation after size
-  // negotiation, so also test the transposed presets using the same lens.
-  const sizes=[[1080,1920],[960,1280],[720,1280],[1920,1080],[1280,960],[1280,720]]
-  for(const [width,height] of sizes){
-    if(!alive()||portrait())return
+  // The iPhone front ultra-wide returned 1080 x 1920 for a 1920 x 1080
+  // request in diagnostics. Repeat that exact request on the live track.
+  // Try both conventions before settling for a shorter portrait format.
+  const formats=square?[[1280,1280],[1080,1080],[720,720]]:
+    [[1920,1080],[1080,1920],[1280,720],[720,1280]]
+  const portrait=()=>video.videoWidth>0&&video.videoHeight>video.videoWidth
+  let fallback=original
+  const alternatives=square?[]:[[1280,960],[960,1280]]
+  for(const [index,[width,height]] of [...formats,...alternatives].entries()){
+    if(!alive()||matches())return
+    if(index>=formats.length&&portrait())return
+    const request={width:{exact:width},height:{exact:height}}
     try{
-      await track.applyConstraints({width:{exact:width},height:{exact:height},resizeMode:{ideal:'none'}})
+      await track.applyConstraints(request)
       changed=true
     }catch(error){
       if(error.name==='NotAllowedError'||error.name==='NotReadableError')break
       continue
     }
-    await settled(video,alive)
+    await settled(video,alive,square)
+    if(!square&&portrait())fallback=request
   }
-  if(changed&&alive()&&!portrait()){
-    try{await track.applyConstraints(original)}catch{}
+  if(changed&&alive()&&!matches()&&(square||!portrait())){
+    try{await track.applyConstraints(fallback)}catch{}
     await settled(video,alive)
   }
 }

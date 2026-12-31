@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {widenCamera} from './wide.mjs'
-import {frontInputs,preferPortrait} from './portrait.mjs'
+import {frontInputs,requestUltraFormat} from './portrait.mjs'
 
 const zoom={min:.5,max:3}
 const resizeMode=['none','crop-and-scale']
@@ -108,25 +108,67 @@ test('identify front cameras by name, independent of order and rear ultra-wide l
   }
 })
 
-test('use delivered video dimensions, including when rotation follows constraints',async()=>{
-  const video={videoWidth:1280,videoHeight:960}
+const immediate={settled:async()=>{}}
+test('upgrade 3:4 via the exact landscape request that returned 9:16 on iPhone',async()=>{
+  const video={videoWidth:960,videoHeight:1280}
   const track=camera({},options=>{
     if(options.width?.exact===1920&&options.height?.exact===1080){
       Object.assign(video,{videoWidth:1080,videoHeight:1920})
     }else throw new Error('Unavailable')
   },{...front,zoom:1})
-  await preferPortrait(track,video,()=>true,async()=>{})
-  assert.equal(track.calls.length,4)
+  await requestUltraFormat(track,video,()=>true,immediate)
+  assert.deepEqual(track.calls,[{width:{exact:1920},height:{exact:1080}}])
   assert.deepEqual(video,{videoWidth:1080,videoHeight:1920})
 })
 
-test('no extra format requests for delivered portrait, cancellation or rear camera',async()=>{
+test('try direct portrait if the browser does not rotate the requested dimensions',async()=>{
+  const video={videoWidth:960,videoHeight:1280}
+  const track=camera({},({width,height})=>{
+    video.videoWidth=width.exact
+    video.videoHeight=height.exact
+  },{...front,zoom:1})
+  await requestUltraFormat(track,video,()=>true,immediate)
+  assert.deepEqual(track.calls.map(o=>o.width.exact),[1920,1080])
+  assert.deepEqual(video,{videoWidth:1080,videoHeight:1920})
+})
+
+test('use 720 × 1280 before accepting 3:4 even when full HD was silently ignored',async()=>{
+  const video={videoWidth:960,videoHeight:1280}
+  const track=camera({},options=>{
+    if(options.width?.exact===1280&&options.height?.exact===720){
+      Object.assign(video,{videoWidth:720,videoHeight:1280})
+    }
+    return {width:1080,height:1920}
+  },{...front,zoom:1})
+  await requestUltraFormat(track,video,()=>true,immediate)
+  assert.equal(track.calls.length,3)
+  assert.deepEqual(video,{videoWidth:720,videoHeight:1280})
+})
+
+test('retain the original portrait when 9:16 is unavailable',async()=>{
+  const video={videoWidth:960,videoHeight:1280}
+  const track=camera({},()=>({}),{...front,zoom:1})
+  await requestUltraFormat(track,video,()=>true,immediate)
+  assert.equal(track.calls.length,4)
+  assert.deepEqual(video,{videoWidth:960,videoHeight:1280})
+})
+
+test('square mode requests a square capture and can restore the original format on failure',async()=>{
+  const video={videoWidth:1080,videoHeight:1920}
+  const track=camera({},()=>({}),{...front,zoom:1})
+  await requestUltraFormat(track,video,()=>true,{...immediate,square:true})
+  assert.deepEqual(track.calls.map(o=>o.width.exact),[1280,1080,720,undefined])
+  assert.deepEqual(track.calls.at(-1),original)
+})
+
+test('no extra format requests for delivered 9:16 or square, cancellation or rear camera',async()=>{
   const track=camera({zoom:{min:1}},()=>({}),{...front,zoom:1})
-  await preferPortrait(track,{videoWidth:960,videoHeight:1280},()=>true,async()=>{})
+  await requestUltraFormat(track,{videoWidth:1080,videoHeight:1920},()=>true,immediate)
+  await requestUltraFormat(track,{videoWidth:1280,videoHeight:1280},()=>true,{...immediate,square:true})
   let live=true
-  await preferPortrait(track,{videoWidth:1280,videoHeight:960},()=>live,async()=>{live=false})
+  await requestUltraFormat(track,{videoWidth:1280,videoHeight:960},()=>live,{settled:async()=>{live=false}})
   assert.deepEqual(track.calls,[])
   const back=camera({},()=>({}),{...front,facingMode:'environment'})
-  await preferPortrait(back,{},()=>true,async()=>{})
+  await requestUltraFormat(back,{},()=>true,immediate)
   assert.deepEqual(back.calls,[])
 })

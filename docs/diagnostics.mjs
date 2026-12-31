@@ -4,6 +4,9 @@ const video=el('preview'), media=navigator.mediaDevices
 const text=(id,value)=>{el(id).textContent=value}
 const finite=Number.isFinite
 const size=s=>s.width&&s.height?s.width+' × '+s.height:'未报告'
+const previewSize=()=>({width:video.videoWidth,height:video.videoHeight})
+const sameSize=(a,b)=>a.width>0&&a.height>0&&a.width===b.width&&a.height===b.height
+const swapped=({width,height})=>({width:height,height:width})
 const multiple=z=>finite(z)?Number(z.toFixed(3))+'×':'未报告'
 const range=(r,format=String)=>finite(r?.min)&&finite(r?.max)?
   (r.min===r.max?format(r.min):format(r.min)+' – '+format(r.max)):'未报告'
@@ -49,7 +52,7 @@ function refresh(){
   const c=current
   if(!c)return
   const s=c.settings=c.track.getSettings()
-  const pixels=size({width:video.videoWidth,height:video.videoHeight})
+  const pixels=size(previewSize())
   const dir=face(s.facingMode),fps=finite(s.frameRate)?Number(s.frameRate.toFixed(1))+' fps':'未报告'
   const name=c.track.label||devices.find(d=>d.id===s.deviceId)?.name||'当前镜头'
   video.classList.toggle('front',s.facingMode==='user')
@@ -77,7 +80,7 @@ function refresh(){
     '宽度 '+range(c.caps.width)+'，高度 '+range(c.caps.height),
     '变焦范围 '+range(c.caps.zoom,multiple)+'，当前 '+multiple(s.zoom),
     ...c.zoomLog]
-  if(c.tests.length)lines.push('请求尺寸 → 实际返回',...c.tests,c.progress)
+  if(c.tests.length)lines.push('请求尺寸 → 视频画面',...c.tests,c.progress)
   records.set(s.deviceId||c.key,lines.join('\n'))
   updateReport()
   controls()
@@ -252,19 +255,54 @@ function row(request,actual){
   tr.insertCell().textContent=actual
 }
 const dimensions=s=>({width:{exact:s.width},height:{exact:s.height}})
-// The video element can still be showing the last test frame when the
-// track has accepted the original size. Wait for the preview to catch up.
-async function waitForPreview(c,w,h){
-  for(let n=0;n<20&&current===c;n++){
-    if(video.videoWidth===w&&video.videoHeight===h)return true
+// Safari may report the new settings before it rotates the first frames.
+// Let a matching, stable preview finish early. Bound the wait for devices
+// that report track settings and video dimensions in different orientations.
+async function readSize(c,request){
+  let last='',stable=0,reading
+  for(let n=0;n<20;n++){
     await pause(50)
+    if(current!==c)return
+    const settings=c.track.getSettings(),pixels=previewSize()
+    reading={settings,pixels}
+    const key=size(settings)+'/'+size(pixels)
+    stable=last===key?stable+1:0
+    last=key
+    if(stable>=4&&video.readyState>=2&&sameSize(settings,pixels)&&
+      (!request||sameSize(request,pixels)||sameSize(swapped(request),pixels)))break
+  }
+  return reading
+}
+function describeSize(request,{settings,pixels}){
+  let result=size(pixels)
+  if(pixels.width&&pixels.height&&!sameSize(request,pixels)){
+    result+=sameSize(swapped(request),pixels)?'（宽高互换）':'（尺寸不同）'
+  }
+  return sameSize(settings,pixels)?result:'视频 '+result+'，相机设置 '+size(settings)
+}
+async function restoreSize(c,{settings,pixels}){
+  const requests=[]
+  if(settings.width&&settings.height){
+    requests.push(dimensions(settings))
+    if(settings.width!==settings.height)requests.push(dimensions(swapped(settings)))
+  }
+  requests.push(c.options)
+  for(const request of requests){
+    if(current!==c)return false
+    try{await c.track.applyConstraints(request)}catch{continue}
+    if(current!==c)return false
+    if(finite(settings.zoom))await setZoom(c,settings.zoom)
+    if(current!==c)return false
+    const after=await readSize(c,pixels)
+    if(after&&sameSize(after.pixels,pixels)&&sameSize(after.settings,settings)&&
+      (!finite(settings.zoom)||after.settings.zoom===settings.zoom))return true
   }
   return false
 }
 async function probe(c){
-  const track=c.track,before=track.getSettings()
-  const startWidth=video.videoWidth,startHeight=video.videoHeight
-  const portrait=before.height>before.width
+  const before=await readSize(c)
+  if(!before)return
+  // Keep the requests repeatable even when the phone rotates.
   const presets=[[640,480],[1280,720],[1280,960],[1920,1080],[1920,1440],[3840,2160],[720,720],[1080,1080],[1280,1280]]
   c.tests=[]
   el('results').replaceChildren()
@@ -272,17 +310,16 @@ async function probe(c){
   try{
     for(const [w,h] of presets){
       if(c!==current)return
-      const request=portrait?{width:h,height:w}:{width:w,height:h}
+      const request={width:w,height:h}
       c.progress='正在测试 '+(c.tests.length+1)+' / '+presets.length
       text('progress',c.progress)
       let result
       try{
-        await track.applyConstraints(dimensions(request))
-        await pause(130)
+        await c.track.applyConstraints(dimensions(request))
         if(c!==current)return
-        const actual=track.getSettings()
-        result=size(actual)
-        if(actual.width&&actual.height&&result!==size(request))result+='（不同）'
+        const reading=await readSize(c,request)
+        if(!reading)return
+        result=describeSize(request,reading)
       }catch(error){
         result=error.name==='OverconstrainedError'?'请求被拒绝':'无法验证'
       }
@@ -293,18 +330,8 @@ async function probe(c){
   }finally{
     if(c===current){
       text('progress','正在恢复相机设置…')
-      try{
-        if(before.width&&before.height)await track.applyConstraints(dimensions(before))
-        else await track.applyConstraints(c.options)
-      }catch{
-        if(c===current)try{await track.applyConstraints(c.options)}catch{}
-      }
-      if(c===current&&finite(before.zoom))await setZoom(c,before.zoom)
-      const previewRestored=await waitForPreview(c,startWidth,startHeight)
+      const restored=await restoreSize(c,before)
       if(c===current){
-        const after=track.getSettings()
-        const restored=previewRestored&&before.width&&before.height&&size(after)===size(before)&&
-          (!finite(before.zoom)||after.zoom===before.zoom)
         c.progress=restored?'测试完成，已恢复原设置。':'未能确认恢复原设置，请查看当前参数。'
         text('progress',c.progress)
         if(!restored)c.zoomResult=''

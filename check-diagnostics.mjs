@@ -62,6 +62,16 @@ try{
           const width=value(options.width),height=value(options.height)
           test.sizes.push([width,height])
           if(Math.max(width,height)>1920)throw new DOMException('Too large','OverconstrainedError')
+          if(test.rotate){
+            // Simulate the phone accepting a landscape request and delivering
+            // portrait frames. One preset reports unrotated track settings.
+            Object.assign(settings,width===1280&&height===720?{width,height}:{width:height,height:width})
+            const resize=()=>{source.width=height;source.height=width}
+            if(width===1920&&height===1080)setTimeout(resize,300)
+            else resize()
+            constraints=structuredClone(options)
+            return
+          }
           Object.assign(settings,{width,height})
         }else if(typeof zoom!=='number'||options.width)Object.assign(settings,initial)
         source.width=settings.width
@@ -120,7 +130,22 @@ try{
   await page.waitForFunction(()=>window.diagTest.report)
   const {report}=await test()
   assert.match(report,/960|1280/)
+  assert.match(report,/1920 × 1080 → 1920 × 1080/)
+  assert.match(report,/已恢复原设置/)
+  assert.doesNotMatch(report,/宽高互换/)
   assert.doesNotMatch(report,/private-/)
+  await page.evaluate(()=>{window.diagTest.rotate=true;window.diagTest.sizes=[]})
+  await click('probe')
+  await page.waitForFunction(()=>window.diagTest.sizes.length>=2&&!document.querySelector('#probe').disabled)
+  await click('copy')
+  await page.waitForFunction(()=>window.diagTest.report.includes('宽高互换'))
+  const rotated=await test()
+  assert.match(rotated.report,/1920 × 1080 → 1080 × 1920（宽高互换）/)
+  assert.match(rotated.report,/1280 × 720 → 视频 720 × 1280（宽高互换），相机设置 1280 × 720/)
+  assert.match(rotated.report,/已恢复原设置/)
+  assert.deepEqual(rotated.sizes.slice(-2),[[960,1280],[1280,960]])
+  assert.deepEqual([rotated.settings.width,rotated.settings.height,rotated.settings.zoom],[960,1280,1.25])
+  assert.equal(await read('streamSize'),'960 × 1280')
   await lens('后置主镜头').click()
   await page.waitForFunction(()=>window.diagTest.opened.at(-1)===1)
   const count=(await test()).zooms.length
@@ -150,7 +175,7 @@ try{
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
   assert.equal((await test()).active,0)
   assert.deepEqual(errors,[])
-  console.log('Diagnostics permission, lenses, zoom readback, resolution restore, report and cleanup OK')
+  console.log('Diagnostics permissions, lenses, zoom, delayed rotation, video readback, restore, report and cleanup OK')
 }finally{
   await browser.close()
   server.close()

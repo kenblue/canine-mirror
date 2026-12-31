@@ -26,7 +26,7 @@ try{
       '后置双镜头','后置相机','前置相机','后置长焦相机'].map((label,i)=>({
       label,kind:'videoinput',deviceId:'lens-'+i
     }))
-    const t=window.lensTest={mode:'portrait',opened:[],sizes:[],overlap:false,audio:false,failed:0}
+    const t=window.lensTest={mode:'rotated',opened:[],sizes:[],overlap:false,audio:false,failed:0}
     const streams=[]
     t.active=()=>streams.filter(s=>s.active).length
     // Labels only become available after the initial permission grant.
@@ -45,17 +45,22 @@ try{
       const ultra=device===devices[0]
       t.opened.push({label,exact:id})
       const source=document.createElement('canvas'),ctx=source.getContext('2d')
-      const late=ultra&&t.mode==='late'
-      source.width=ultra&&!late?1280:960
-      source.height=ultra&&!late?960:1280
-      if(late)setTimeout(()=>{source.width=1280;source.height=960},950)
+      const late=ultra&&t.mode==='late',rotated=ultra&&t.mode==='rotated'
+      const landscape=ultra&&!late&&!rotated
+      source.width=late?1080:landscape?1280:960
+      source.height=late?1920:landscape?960:1280
+      if(late)setTimeout(()=>{
+        source.width=1280
+        source.height=960
+        t.lateChanged=true
+      },950)
       const stream=source.captureStream(15)
       streams.push(stream)
       const track=stream.getVideoTracks()[0]
       Object.defineProperty(track,'label',{value:label})
-      // Advertise portrait even if the actual video stayed in landscape.
+      // The landscape-only device advertises portrait even while delivering landscape.
       track.getSettings=()=>({deviceId,facingMode:label.startsWith('前')?'user':'environment',
-        width:960,height:1280,frameRate:30,zoom:1})
+        width:landscape?960:source.width,height:landscape?1280:source.height,frameRate:30,zoom:1})
       track.getCapabilities=()=>({deviceId,zoom:{min:1,max:10},width:{min:1,max:4032},height:{min:1,max:4032}})
       let constraints=video
       track.getConstraints=()=>structuredClone(constraints)
@@ -63,7 +68,13 @@ try{
         const w=options.width?.exact,h=options.height?.exact
         if(ultra&&w&&h){
           t.sizes.push([w,h])
-          if(w===960&&h===1280&&['portrait','late'].includes(t.mode)){
+          // Safari reported 1920 × 1080 → 1080 × 1920 and unchanged square formats.
+          if(rotated&&t.sizes.length===1){
+            setTimeout(()=>{source.width=h;source.height=w},420)
+          }else if(rotated||late){
+            source.width=h
+            source.height=w
+          }else if(w===960&&h===1280&&t.mode==='portrait'){
             source.width=w
             source.height=h
           }
@@ -95,10 +106,10 @@ try{
     assert.equal(await page.evaluate(()=>window.lensTest.opened.at(-1).exact),wide?'lens-0':'lens-6')
   }
   const checkFull=async(w,h)=>{
-    await checkLens(true)
+    await checkLens(true,w===h)
     await page.waitForFunction(([w,h])=>{
       const video=document.querySelector('video'),bg=document.querySelector('#background')
-      if(!document.querySelector('main.wide')||video.videoWidth!==w||video.videoHeight!==h)return false
+      if(!document.querySelector(w===h?'main.square':'main.wide')||video.videoWidth!==w||video.videoHeight!==h)return false
       const ctx=bg.getContext('2d'),x=bg.width/2,y=bg.height/2
       return [[5,y],[bg.width-5,y],[x,5],[x,bg.height-5]].every(([i,j])=>ctx.getImageData(i,j,1,1).data[1]>200)
     },[w,h])
@@ -107,16 +118,18 @@ try{
     assert.match(await info.innerText(),new RegExp(w+'[^0-9]+'+h))
     const rect=await page.locator('#viewfinder').boundingBox()
     assert.ok(Math.abs(rect.width-rect.height*w/h)<1)
-    assert.deepEqual(await page.locator('#avatar').evaluate(c=>[c.width,c.height]),[w,h])
+    const scale=Math.min(1,1280/Math.max(w,h))
+    assert.deepEqual(await page.locator('#avatar').evaluate(c=>[c.width,c.height]),
+      [Math.round(w*scale),Math.round(h*scale)])
   }
   await page.goto(origin)
   await page.click('#start',{timeout:120000})
   await page.click('#settings',{timeout:120000})
   await checkLens(false)
   await click('wide')
-  await checkFull(960,1280)
+  await checkFull(1080,1920)
   await page.screenshot({path:'portrait-ultra.png'})
-  assert.ok(await page.evaluate(()=>window.lensTest.sizes.some(([w,h])=>w===960&&h===1280)))
+  assert.deepEqual(await page.evaluate(()=>window.lensTest.sizes),[[1920,1080]])
   await click('settings')
   assert.ok(await page.isHidden('#lensInfo'))
   await click('settings')
@@ -124,19 +137,23 @@ try{
   await page.waitForSelector('main.rear #flip:enabled')
   assert.ok(await page.isHidden('#lensInfo'))
   await click('flip')
-  await checkFull(960,1280)
+  await checkFull(1080,1920)
   await click('square')
-  await checkLens(true,true)
-  const rect=await page.locator('#viewfinder').boundingBox()
-  assert.equal(rect.width,rect.height)
+  await checkFull(1280,1280)
   await click('square')
+  await checkFull(1080,1920)
+  assert.deepEqual(await page.evaluate(()=>window.lensTest.sizes.slice(-2)),[[1280,1280],[1920,1080]])
+  await click('wide')
+  await checkLens(false)
+  await page.evaluate(()=>window.lensTest.mode='portrait')
+  await click('wide')
   await checkFull(960,1280)
   await click('wide')
   await checkLens(false)
   await page.evaluate(()=>{window.lensTest.sizes=[];window.lensTest.mode='late'})
   await click('wide')
-  await page.waitForFunction(()=>window.lensTest.sizes.length>=2)
-  await checkFull(960,1280)
+  await page.waitForFunction(()=>window.lensTest.lateChanged&&window.lensTest.sizes.length>0)
+  await checkFull(1080,1920)
   await click('wide')
   await checkLens(false)
   await page.evaluate(()=>window.lensTest.mode='landscape')
@@ -153,7 +170,7 @@ try{
   const state=await page.evaluate(()=>{const t=window.lensTest;return [t.active(),t.overlap,t.audio]})
   assert.deepEqual(state,[0,false,false])
   assert.deepEqual(errors,[])
-  console.log('Front selection, true portrait, square toggle, full landscape fallback and recovery OK')
+  console.log('Front selection, rotated 9:16, square capture, late rotation, full-frame fallbacks and recovery OK')
 }finally{
   await browser.close()
   server.close()
