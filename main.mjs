@@ -1,4 +1,4 @@
-import {createRig,downloadModel} from './rig.mjs?v=19'
+import {createRig,downloadModel} from './rig.mjs?v=20'
 import {widenCamera} from './wide.mjs?v=1'
 import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestFrontPortrait,requestRearPortrait} from './portrait.mjs?v=5'
 import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'

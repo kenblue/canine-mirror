@@ -9,11 +9,37 @@ const finite=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)
 const metric=p=>finite(p)&&Number.isFinite(p.z)
 const cameraPoint=p=>V(p.x,-p.y,-p.z)
 const aim=(a,b)=>Q().setFromUnitVectors(a.clone().normalize(),b.clone().normalize())
+const zAxis=V(0,0,1)
+
+// Work in the plane of the delivered video, with equal units on both axes.
+// Validate the shoulder-to-hip direction against the anatomical shoulder
+// order. A spurious hip above the head must not turn the avatar upside down.
+function torsoFrame(left,right,hips,eyes,worldUp){
+  const axis=delta(left,right).setZ(0)
+  const center=middle(left,right).setZ(0)
+  const neck=delta(center,eyes)
+  const width=axis.length()
+  const up=hips&&delta(hips,center).setZ(0)
+  const aligned=v=>v&&v.lengthSq()>1e-8&&
+    axis.x*v.y-axis.y*v.x>.32*width*Math.hypot(v.x,v.y)
+  const seen=aligned(up)&&up.length()>width*.42&&up.dot(neck)>0
+  let angle=0
+  if(seen)angle=Math.atan2(-up.x,up.y)
+  else if(aligned(worldUp)&&Math.hypot(worldUp.x,worldUp.y)>.12&&worldUp.dot(neck)>0){
+    angle=Math.atan2(-worldUp.x,worldUp.y)
+  }else if(aligned(neck)&&width>.025){
+    // A close-up can exclude both hips. Use the shoulder line when the
+    // head is on the expected side, even when the person lies horizontally.
+    angle=Math.atan2(axis.y,axis.x)
+  }
+  const lean=Q().setFromAxisAngle(zAxis,angle)
+  return {lean,center,hips:seen?hips.clone().setZ(0):null}
+}
 
 // Filter one rigid torso measurement in camera space. Filtering local bone
 // rotations separately used to pass hip jitter through both shoulders.
 function stabilizeTorso(state,measurement,now){
-  const {chest,pelvis,center,size}=measurement
+  const {lean,chest,pelvis,center,hips,size}=measurement
   if(!state||now-state.time>500){
     return {...measurement,time:now,seen:center?now:-Infinity,weight:center?1:0}
   }
@@ -24,14 +50,14 @@ function stabilizeTorso(state,measurement,now){
     state.hipPending=null
     if(now-state.seen<240)return state
   }
-  const rotation=state.chest.angleTo(chest)
+  const rotation=Math.max(state.lean.angleTo(lean),state.chest.angleTo(chest))
   const zoom=Math.abs(Math.log(size/state.size))
   const shift=center&&state.center?center.distanceTo(state.center)/state.size:0
   // A large change needs a second sample in the same direction. Alternating
   // outliers must not confirm one another, even at a low camera frame rate.
   if(center&&state.weight>0&&(rotation>.26||zoom>.16||shift>.09)){
     const last=state.pending
-    if(!last||last.chest.angleTo(chest)>Math.max(.2,rotation*.75)||
+    if(!last||Math.max(last.lean.angleTo(lean),last.chest.angleTo(chest))>Math.max(.2,rotation*.75)||
        Math.abs(Math.log(last.size/size))>Math.max(.12,zoom*.75)||
        last.center.distanceTo(center)/state.size>Math.max(.07,shift*.75)){
       state.pending=measurement
@@ -43,7 +69,9 @@ function stabilizeTorso(state,measurement,now){
   const gain=(change,low,high)=>1-Math.exp(-dt/T.MathUtils.lerp(145,22,T.MathUtils.smoothstep(change,low,high)))
   const fade=1-Math.exp(-dt/180)
   state.weight=T.MathUtils.lerp(state.weight,center?1:0,fade)
-  state.chest.slerp(chest,center?gain(rotation,.045,.16):fade)
+  const follow=center?gain(rotation,.045,.16):fade
+  state.lean.slerp(lean,follow)
+  state.chest.slerp(chest,follow)
   const hipTurn=state.pelvis.angleTo(pelvis)
   if(center&&hipTurn>.32&&(!state.hipPending||state.hipPending.angleTo(pelvis)>hipTurn*.75)){
     state.hipPending=pelvis
@@ -56,6 +84,8 @@ function stabilizeTorso(state,measurement,now){
     if(state.center)state.center.lerp(center,gain(shift,.006,.045))
     else state.center=center
   }
+  if(hips&&state.hips)state.hips.lerp(hips,gain(shift,.006,.045))
+  else state.hips=hips
   return state
 }
 
@@ -520,7 +550,8 @@ export async function createRig(canvas,progress=()=>{}){
     const atDepth=(ray,z)=>lens.clone().addScaledVector(ray,(z-lens.z)/ray.z)
     const closest=(p,ray)=>lens.clone().addScaledVector(ray,delta(lens,p).dot(ray))
     const sign=side==='L'?-1:1
-    const restBend=V(sign*.45,-1,-.3)
+    const chest=bones.Chest.getWorldQuaternion(Q())
+    const restBend=V(sign*.45,-1,-.3).applyQuaternion(chest)
     let upper,lower
     if(elbow){
       upper=upper3||atDepth(elbowRay,elbow.z)
@@ -529,7 +560,7 @@ export async function createRig(canvas,progress=()=>{}){
       if(wrist){
         lower=lower3||atDepth(wristRay,depth).sub(upper)
       }
-      if(!lower||lower.lengthSq()<1e-7)lower=state.lower?.clone()||V(0,-1,.45)
+      if(!lower||lower.lengthSq()<1e-7)lower=state.lower?.clone()||V(0,-1,.45).applyQuaternion(chest)
       lower.setLength(b)
     }else{
       // Two-bone IK when the elbow disappears. Retain the last bend plane
@@ -746,7 +777,7 @@ export async function createRig(canvas,progress=()=>{}){
     }
     return result
   }
-  function trackLeg(side,hipIndex,screen,world,body){
+  function trackLeg(side,hipIndex,screen,world,body,tilt){
     const thigh=side==='L'?'Left leg':'Right leg'
     const shin='shin.'+side,foot='foot.'+side
     const hip=screen(hipIndex),knee=screen(hipIndex+2),ankle=screen(hipIndex+4)
@@ -791,16 +822,16 @@ export async function createRig(canvas,progress=()=>{}){
       upper=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
       lower=axis.clone().multiplyScalar(length).sub(upper)
     }
-    const swing=aim(top,upper)
+    const swing=aim(top.applyQuaternion(body),upper).multiply(body)
     rotate(thigh,swing,.56)
     rotate(shin,aim(bottom.applyQuaternion(swing),lower).multiply(swing),.56)
     const heel3=world(hipIndex+6),toe3=world(hipIndex+8)
     if(heel&&toe){
-      const forward=heel3&&toe3?delta(heel3,toe3):delta(heel,toe)
+      const forward=(heel3&&toe3?delta(heel3,toe3):delta(heel,toe)).applyQuaternion(tilt.clone().invert())
       if(forward.lengthSq()>.0001){
         const turn=Math.atan2(forward.x,forward.z)
         const pitch=clamp(Math.atan2(-forward.y,Math.hypot(forward.x,forward.z))-.22,-.7,.85)
-        rotate(foot,Q().setFromEuler(new T.Euler(pitch,turn,0,'YXZ')),.48)
+        rotate(foot,tilt.clone().multiply(Q().setFromEuler(new T.Euler(pitch,turn,0,'YXZ'))),.48)
         return
       }
     }
@@ -859,29 +890,44 @@ export async function createRig(canvas,progress=()=>{}){
     const world=i=>visible(i)&&metric(poseWorld?.[i])?cameraPoint(poseWorld[i]):null
     const screen=i=>visible(i)&&pose[i].x>=0&&pose[i].x<=1&&pose[i].y>=0&&pose[i].y<=1?point(pose[i]):null
     const shoulders=[11,12].every(visible)
-    const span=shoulders?Math.abs(pose[11].x-pose[12].x)*ratio*crop:0
-    const width=hasFace?across.length():span*.47
+    const order=shoulders?delta(point(pose[12]),point(pose[11])).setZ(0):null
+    const width=hasFace?across.length():order.length()*.47
     if(hands?.sides)leftIndex=12
-    else if(span>width*.5)leftIndex=pose[11].x<pose[12].x?11:12
+    else if(shoulders){
+      const faceAxis=across?.clone().setZ(0).normalize()||V(1)
+      if(Math.abs(order.dot(faceAxis))>width*.5)leftIndex=order.dot(faceAxis)>0?12:11
+    }
     const l=shoulders?point(pose[leftIndex]):null,r=shoulders?point(pose[23-leftIndex]):null
     // A turn can hide the far shoulder and move the hips below the frame.
     // Check the geometry of the 3D estimates independently of 2D visibility.
     const estimate=i=>metric(poseWorld?.[i])?cameraPoint(poseWorld[i]):null
     const wl=estimate(leftIndex),wr=estimate(23-leftIndex)
-    const axis3D=wl&&wr?delta(wl,wr):null
+    const hipL=estimate(23),hipR=estimate(24)
+    const worldUp=wl&&wr&&hipL&&hipR?delta(middle(hipL,hipR),middle(wl,wr)):null
+    const hip23=screen(23),hip24=screen(24)
+    const hipPair=hip23&&hip24?middle(hip23,hip24):null
+    const {lean,center,hips}=shoulders?torsoFrame(l,r,hipPair,eyes,worldUp):{lean:Q()}
+    // Remove the shared roll before measuring width, relative spinal bend,
+    // yaw and depth. Keep the original camera coordinates for limb IK.
+    const level=lean.clone().invert()
+    const local=v=>v.clone().applyQuaternion(level)
+    const shoulderLine=shoulders?local(delta(l,r)):V()
+    const span=shoulderLine.x
+    const axis3D=wl&&wr?local(delta(wl,wr)):null
     const worldAxis=axis3D&&axis3D.length()>.16&&axis3D.length()<.68&&axis3D.x>0?axis3D:null
-    const valid=shoulders&&r.x>l.x&&(!!worldAxis||span>width*.38&&Math.abs(l.y-r.y)<span*1.35)
+    const valid=shoulders&&span>0&&(!!worldAxis||span>width*.38&&Math.abs(shoulderLine.y)<span*1.35)
     let yaw=0,roll=0,pitch=0
     if(valid){
-      const axis=worldAxis||delta(l,r)
+      const axis=worldAxis||shoulderLine
       yaw=Math.atan2(-axis.z,Math.hypot(axis.x,axis.y))
-      roll=T.MathUtils.lerp(Math.atan2(r.y-l.y,span),Math.atan2(axis.y,axis.x),.35)
-      const hipL=estimate(23),hipR=estimate(24)
-      const trunk=worldAxis&&hipL&&hipR?delta(middle(hipL,hipR),middle(wl,wr)):
-        visible(23)&&visible(24)?delta(middle(point(pose[23]),point(pose[24])),middle(l,r)):null
+      roll=Math.atan2(shoulderLine.y,span)
+      const trunk=worldAxis&&worldUp?local(worldUp):
+        visible(23)&&visible(24)?local(delta(middle(point(pose[23]),point(pose[24])),middle(l,r))):null
+      // Visible shoulder/hip centres supply the projected direction. Keep
+      // the depth component even if the metric prediction drifts upright.
+      if(hips&&trunk)trunk.set(0,Math.hypot(trunk.x,trunk.y),trunk.z)
       if(trunk&&trunk.y>.12&&trunk.length()<1.2&&Math.abs(trunk.clone().normalize().dot(axis.clone().normalize()))<.7){
-        const inView=[23,24].every(i=>visible(i)&&pose[i].y<=1&&pose[i].y>Math.max(pose[11].y,pose[12].y))
-        const confidence=inView?1:.68
+        const confidence=hips?1:.68
         // Use a shared torso frame so pitch and yaw do not masquerade as
         // a sideways tilt when both movements happen together.
         const frameAngles=new T.Euler().setFromQuaternion(basis(trunk,axis),'ZXY')
@@ -891,18 +937,18 @@ export async function createRig(canvas,progress=()=>{}){
           // Remove the slope introduced by the combined yaw and pitch
           // before using the 2D shoulder line to refine lateral lean.
           const tilt=Math.atan2(Math.sin(frameAngles.x)*Math.sin(frameAngles.y),Math.cos(frameAngles.y))
-          roll=T.MathUtils.lerp(roll-tilt,frameAngles.z,.48*confidence)
+          roll=T.MathUtils.lerp(roll-tilt,frameAngles.z,.22*confidence)
         }
       }
-      pitch=clamp(pitch,-.7,.7)
+      pitch=clamp(pitch,-1.22,1.22)
       yaw=clamp(deadZone(yaw,.045),-1.3,1.3)
-      roll=clamp(deadZone(roll,.03),-.65,.65)
+      roll=clamp(deadZone(roll,.025),-.42,.42)
     }
     const faceScale=clamp(width/.16/(hasFace?1:Math.max(.4,Math.cos(yaw))),.2,4)
     let targetScale=faceScale
     if(valid){
       const shoulderScale=Math.max(span/Math.cos(yaw)/Math.cos(roll)/rest['upper_arm.L'].distanceTo(rest['upper_arm.R']),faceScale*.7)
-      const neck=delta(middle(l,r),eyes)
+      const neck=local(delta(center,eyes))
       const height=(neck.y*Math.cos(roll)-neck.x*Math.sin(roll))/Math.cos(pitch)
       const heightScale=height/(rest.LeftEye.y-rest['upper_arm.L'].y)
       // Fit both the width and the eye-to-shoulder span. A width-only
@@ -910,36 +956,64 @@ export async function createRig(canvas,progress=()=>{}){
       const size=heightScale>0?T.MathUtils.lerp(shoulderScale,clamp(heightScale,shoulderScale*.85,shoulderScale*1.2),.8):shoulderScale
       targetScale=clamp(size,faceScale*.82,faceScale*1.25)
     }
-    const hips=screen(23)&&screen(24)?middle(screen(23),screen(24)):null
+    const localEyes=local(eyes),localHips=hips&&local(hips)
     const ankles=[screen(27),screen(28)].filter(Boolean)
-    const fullBody=hips&&ankles.length&&eyes.y-hips.y>.08*targetScale
+    const fullBody=hips&&ankles.length&&localEyes.y-localHips.y>.08*targetScale
     if(fullBody){
-      const lowest=Math.min(...ankles.map(p=>p.y))
-      const torsoSize=(eyes.y-hips.y)/(rest.LeftEye.y-rest.Hips.y)
-      const standingSize=(eyes.y-lowest)/(rest.LeftEye.y-rest['foot.L'].y)
+      const lowest=Math.min(...ankles.map(p=>local(p).y))
+      const torsoSize=(localEyes.y-localHips.y)/(rest.LeftEye.y-rest.Hips.y)
+      const standingSize=(localEyes.y-lowest)/(rest.LeftEye.y-rest['foot.L'].y)
       const reference=clamp(torsoSize,targetScale*.76,targetScale*1.24)
       targetScale=T.MathUtils.lerp(reference,clamp(standingSize,reference*.92,reference*1.15),.65)
+    }else if(valid&&hips){
+      // Feet need not be visible. Bound the correction so noisy hips in a
+      // seated pose cannot cause the avatar to zoom in or out abruptly.
+      const length=(rest['upper_arm.L'].y-rest.Hips.y)*Math.cos(pitch)
+      const fit=center.distanceTo(hips)/length
+      const recline=T.MathUtils.smoothstep(lean.angleTo(Q()),.2,.76)
+      targetScale=T.MathUtils.lerp(targetScale,clamp(fit,targetScale*.82,targetScale*1.2),.65*recline)
     }
-    const hipAxis=world(23)&&world(24)?delta(world(24),world(23)):null
+    const hipAxis=visible(23)&&visible(24)&&hipL&&hipR?local(delta(hipR,hipL)):null
     const hipYaw=hipAxis&&hipAxis.x>0&&hipAxis.length()>.08?Math.atan2(-hipAxis.z,hipAxis.x):yaw
+    // Only the remaining waist bend is shared between the chest and hips.
+    // Counter-bend slightly so the spine stays on the measured centreline.
+    const waist=hips?-roll*.78:roll*.5
+    const pelvisYaw=clamp(yaw+clamp(hipYaw-yaw,-.85,.85),-1.25,1.25)
     const frameTime=torso?clamp(now-torso.time,8,110):40
     torso=stabilizeTorso(torso,{
+      lean:valid?lean:Q(),
       chest:Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),
-      pelvis:Q().setFromEuler(new T.Euler(0,clamp(hipYaw,-1.25,1.25),roll*.5,'ZXY')),
-      center:valid?middle(l,r).setZ(0):null,size:targetScale
+      pelvis:Q().setFromEuler(new T.Euler(pitch*.78,pelvisYaw,waist,'ZXY')),
+      center:valid?center:null,hips:valid?hips:null,size:targetScale
     },now)
     scale=torso.size
     root.scale.setScalar(scale)
-    const body=lockFront?Q():torso.chest,pelvis=lockFront?Q():torso.pelvis
+    const tilt=lockFront?Q():torso.lean
+    const body=lockFront?Q():tilt.clone().multiply(torso.chest)
+    const pelvis=lockFront?Q():tilt.clone().multiply(torso.pelvis)
     rotate('Hips',pelvis,1)
     rotate('Spine',pelvis.clone().slerp(body,.46),1)
     rotate('Chest',body,1)
-    const rotation=hasFace?faceRotation(face,landmarks,point,across):bones.Chest.getWorldQuaternion(Q())
+    const rotation=hasFace?faceRotation(face,landmarks,point,across).premultiply(tilt.clone().invert()):Q()
     const angles=new T.Euler().setFromQuaternion(rotation,'YXZ')
     angles.x=clamp(angles.x,-.56,.55)
     angles.y=clamp(angles.y,-1.1,1.1)
-    angles.z=clamp(angles.z,-.65,.65)
-    const head=Q().setFromEuler(angles)
+    angles.z=clamp(angles.z,-1.14,1.14)
+    const head=hasFace?tilt.clone().multiply(Q().setFromEuler(angles)):body
+    // When lying down people often lift their head toward the camera.
+    // Aim the short neck segment at the observed eyes after subtracting
+    // the fixed chest and head offsets, without stretching the skeleton.
+    const recline=T.MathUtils.smoothstep(tilt.angleTo(Q()),.2,.76)
+    let neckBend=0
+    if(hasFace&&torso.center&&recline>0){
+      const neck=delta(rest.Neck,rest.Head).applyQuaternion(body)
+      const goal=delta(torso.center,eyes).divideScalar(scale)
+        .sub(delta(middle(rest['upper_arm.L'],rest['upper_arm.R']),rest.Neck).applyQuaternion(body))
+        .sub(delta(rest.Head,middle(rest.LeftEye,rest.RightEye)).applyQuaternion(head))
+      const turn=Math.atan2(neck.x*goal.y-neck.y*goal.x,neck.x*goal.x+neck.y*goal.y)
+      neckBend=clamp(turn,-.78,.78)*recline*torso.weight*T.MathUtils.smoothstep(Math.hypot(goal.x,goal.y),.02,.065)
+    }
+    rotate('Neck',Q().setFromAxisAngle(zAxis,neckBend).multiply(body),1-Math.exp(-frameTime/60))
     rotate('Head',head,clamp(.32+head.angleTo(bones.Head.getWorldQuaternion(Q()))*1.6,.32,.85))
     // Anchor the shoulder pair together. Turning the head should not
     // drag the entire torso across the frame.
@@ -953,15 +1027,15 @@ export async function createRig(canvas,progress=()=>{}){
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
     const offset=delta(anchor,eyes)
-    if(fullBody)offset.lerp(delta(bones.Hips.getWorldPosition(V()),hips),.28)
+    if(torso.hips&&!lockFront)offset.lerp(delta(bones.Hips.getWorldPosition(V()),torso.hips),fullBody ? .28 : .18)
     if(torso.center){
-      offset.lerp(delta(shoulderCenter,torso.center),torso.weight*.78)
+      offset.lerp(delta(shoulderCenter,torso.center),torso.weight*(.78-.22*recline))
     }
     offset.z=0
     root.position.addScaledVector(offset,first?1:clamp(.32+torso.weight*.68+offset.length()/scale*9,.32,1))
     const bodyRotation=bones.Hips.getWorldQuaternion(Q())
-    trackLeg('L',24,screen,world,bodyRotation)
-    trackLeg('R',23,screen,world,bodyRotation)
+    trackLeg('L',24,screen,world,bodyRotation,tilt)
+    trackLeg('R',23,screen,world,bodyRotation,tilt)
     // The tail follows the pelvis with a gentle curve to the side.
     bones['Tail.001'].quaternion.slerp(Q().setFromAxisAngle(V(0,1,0),-.58),first?1:.25)
     const expression={}
