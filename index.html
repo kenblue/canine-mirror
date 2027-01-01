@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <main>
@@ -29,17 +29,18 @@
 </svg>广角<span></span></button>
 <div id="rearZoom" role="group" aria-label="后置相机变焦" hidden>
   <div class="zoom-info"><span id="rearName"></span><output id="rearValue" aria-label="实际倍率"></output></div>
+  <output id="rearSize" aria-label="视频实际尺寸"></output>
   <div class="zoom-steps">
     <button data-zoom="0.5" aria-pressed="false">0.5×</button>
     <button data-zoom="1" aria-pressed="false">1×</button>
     <button data-zoom="2" aria-pressed="false">2×</button>
   </div>
 </div>
-<button id="rearFull" class="toggle" aria-pressed="false" title="显示完整后置画面，保留相机原始宽高比" hidden>完整画面<span></span></button>
+<button id="rearFull" class="toggle" aria-pressed="true" title="显示完整后置画面，保留相机原始宽高比" hidden>完整画面<span></span></button>
 <button id="hands" class="toggle" aria-pressed="true" aria-label="手部追踪" title="单独跟踪手掌朝向和手指弯曲" hidden>手部追踪<span></span></button>
 <button id="lockFront" class="toggle" aria-pressed="false" title="固定躯干朝向，保留头部和手臂跟随" hidden>锁定正面<span></span></button>
 <button id="owner" class="toggle" aria-pressed="false" title="只在匹配本人时变身" hidden>仅本人<span></span></button>
-<a id="diagnostics" href="diagnostics.html?v=4" hidden>
+<a id="diagnostics" href="diagnostics.html?v=5" hidden>
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></svg>
 摄像头诊断
 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
@@ -59,5 +60,5 @@
 </button>
 </footer>
 </main>
-<script type="module" src="main.mjs?v=18.6"></script>
+<script type="module" src="main.mjs?v=18.7"></script>
 </body></html>

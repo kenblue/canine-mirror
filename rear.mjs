@@ -67,7 +67,12 @@ export async function setRearZoom(track,target,alive){
   if(!alive())return
   const {zoom,canSet}=rearZoomState(track)
   if(!canSet(target)||atZoom(zoom,target))return zoom
-  for(const request of [{advanced:[{zoom:target}]},{zoom:{exact:target}}]){
+  // Applying only zoom can drop the previously negotiated video format.
+  // Reuse the request dimensions (pre-rotation), never videoWidth/Height.
+  const {width,height}=track.getConstraints?.()??{}
+  const requests=[{advanced:[{zoom:target}]},{zoom:{exact:target}}]
+  if(width&&height)requests.unshift({width,height,advanced:[{zoom:target}]})
+  for(const request of requests){
     if(!alive()||track.readyState==='ended')return
     try{
       await track.applyConstraints(request)

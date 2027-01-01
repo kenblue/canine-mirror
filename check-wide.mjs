@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {widenCamera} from './wide.mjs'
-import {frontInputs,requestUltraFormat} from './portrait.mjs'
+import {frontInputs,requestUltraFormat,requestRearPortrait} from './portrait.mjs'
 import {openRear,rearInputs,rearZoomState,setRearZoom} from './rear.mjs'
 
 const zoom={min:.5,max:3}
@@ -110,6 +110,31 @@ test('identify front cameras by name, independent of order and rear ultra-wide l
 })
 
 const immediate={settled:async()=>{}}
+test('rear capture trusts delivered frames, negotiates 720p and leaves 2× untouched',async()=>{
+  const video={videoWidth:1280,videoHeight:960}
+  const rear=camera({zoom},options=>{
+    if(options.width.exact===1280&&options.height.exact===720){
+      Object.assign(video,{videoWidth:720,videoHeight:1280})
+    }
+  },{width:1080,height:1920,facingMode:'environment',zoom:2})
+  await requestRearPortrait(rear,video,()=>true,immediate.settled)
+  assert.deepEqual(rear.calls.map(c=>[c.width.exact,c.height.exact]),[[1920,1080],[1080,1920],[1280,720]])
+  assert.equal(rear.calls.some(c=>c.advanced||c.zoom),false)
+  assert.equal(rear.getSettings().zoom,2)
+  assert.equal(video.videoHeight,1280)
+})
+
+test('rear 9:16 is reused and a fixed landscape stream is restored if portrait fails',async()=>{
+  const video={videoWidth:1080,videoHeight:1920}
+  const rear=camera({},()=>({}),{facingMode:'environment'})
+  await requestRearPortrait(rear,video,()=>true,immediate.settled)
+  assert.equal(rear.calls.length,0)
+  Object.assign(video,{videoWidth:1280,videoHeight:960})
+  await requestRearPortrait(rear,video,()=>true,immediate.settled)
+  assert.deepEqual(rear.calls.at(-1),original)
+  assert.deepEqual(video,{videoWidth:1280,videoHeight:960})
+})
+
 test('upgrade 3:4 via the exact landscape request that returned 9:16 on iPhone',async()=>{
   const video={videoWidth:960,videoHeight:1280}
   const track=camera({},options=>{
@@ -222,7 +247,8 @@ test('skip out of range, front and cancelled changes and allow exact-only zoom',
   await setRearZoom(t,1,()=>false)
   assert.equal(t.calls.length,0)
   assert.equal(await setRearZoom(t,1,()=>true),1)
-  assert.equal(t.calls.length,2)
+  assert.equal(t.calls.length,3)
+  assert.deepEqual(t.calls[0],{width:original.width,height:original.height,advanced:[{zoom:1}]})
   const selfie=camera({zoom},()=>({}))
   await setRearZoom(selfie,1,()=>true)
   assert.equal(selfie.calls.length,0)

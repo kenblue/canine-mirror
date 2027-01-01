@@ -27,7 +27,7 @@ try{
       label,kind:'videoinput',deviceId:'lens-'+i
     }))
     const streams=[]
-    const t=window.rearTest={opened:[],requests:[],ignored:0,ignore:false,audio:false,overlap:false}
+    const t=window.rearTest={opened:[],requests:[],sizes:[],ignored:0,ignore:false,audio:false,overlap:false}
     t.active=()=>streams.filter(s=>s.active).length
     navigator.mediaDevices.enumerateDevices=async()=>streams.length?devices:[]
     navigator.mediaDevices.getSupportedConstraints=()=>({deviceId:true,facingMode:true,zoom:true})
@@ -45,8 +45,10 @@ try{
       let zoom=rear?2:1
       t.opened.push({label,exact:video.deviceId?.exact,initial:zoom})
       const source=document.createElement('canvas'),ctx=source.getContext('2d')
-      source.width=960
-      source.height=1280
+      // Reproduce the report: an initial landscape stream becomes portrait
+      // only after setting an exact landscape size on the active track.
+      source.width=rear?1280:960
+      source.height=rear?960:1280
       const stream=source.captureStream(15)
       streams.push(stream)
       const track=stream.getVideoTracks()[0]
@@ -58,24 +60,36 @@ try{
       track.getConstraints=()=>structuredClone(constraints)
       track.applyConstraints=async request=>{
         const target=value(request.zoom??request.advanced?.find(c=>c.zoom!=null)?.zoom)
+        if(rear&&request.width?.exact&&request.height?.exact){
+          const w=request.width.exact,h=request.height.exact
+          t.sizes.push([w,h])
+          if(w!==source.height||h!==source.width){
+            setTimeout(()=>{source.width=h;source.height=w},180)
+          }
+        }
         if(typeof target==='number'){
           t.requests.push({label,target})
           if(target<range.min||target>range.max)throw new DOMException('Zoom unavailable','OverconstrainedError')
           // A resolved promise alone is not confirmation of a zoom change.
           if(t.ignore)t.ignored++
           else setTimeout(()=>{if(stream.active)zoom=target},80)
+          if(rear&&target===.5&&!t.lateRotation){
+            t.lateRotation=true
+            setTimeout(()=>{source.width=1920;source.height=1080},320)
+          }
         }
         constraints=request
       }
       function paint(){
         if(!stream.active)return
         ctx.fillStyle='#353a46'
-        ctx.fillRect(0,0,960,1280)
+        const {width:w,height:h}=source
+        ctx.fillRect(0,0,w,h)
         // Four distinct edges also catch accidental selfie mirroring.
-        ctx.fillStyle='#ff0000';ctx.fillRect(0,0,40,1280)
-        ctx.fillStyle='#0000ff';ctx.fillRect(920,0,40,1280)
-        ctx.fillStyle='#00ff00';ctx.fillRect(0,0,960,40)
-        ctx.fillStyle='#ffff00';ctx.fillRect(0,1240,960,40)
+        ctx.fillStyle='#ff0000';ctx.fillRect(0,0,40,h)
+        ctx.fillStyle='#0000ff';ctx.fillRect(w-40,0,40,h)
+        ctx.fillStyle='#00ff00';ctx.fillRect(0,0,w,40)
+        ctx.fillStyle='#ffff00';ctx.fillRect(0,h-40,w,40)
         requestAnimationFrame(paint)
       }
       paint()
@@ -108,17 +122,21 @@ try{
   await checkZoom(1)
   assert.deepEqual(await page.evaluate(()=>window.rearTest.opened.at(-1)),{label:'后置三镜头',exact:'lens-1',initial:2})
   assert.ok(await page.isHidden('#wide')&&await page.isHidden('#square'))
-  assert.equal(await page.getAttribute('#rearFull','aria-pressed'),'false')
-  assert.equal(await page.locator('main.wide').count(),0)
+  assert.equal(await page.getAttribute('#rearFull','aria-pressed'),'true')
+  assert.equal(await page.locator('main.rear.wide').count(),1)
+  assert.deepEqual(await page.evaluate(()=>window.rearTest.sizes[0]),[1920,1080])
+  assert.equal(await page.innerText('#rearSize'),'1080 × 1920 · 9:16')
   await page.screenshot({path:'rear-gear.png'})
   await click('settings')
   assert.ok(await page.isHidden('#rearZoom')&&await page.isHidden('#rearFull'))
   await click('settings')
   for(const zoom of [.5,1,2]){
     await button(zoom).click()
+    if(zoom===.5)await page.waitForFunction(()=>window.rearTest.sizes.length>=4&&
+      document.querySelector('video').videoHeight===1920)
     await checkZoom(zoom)
+    assert.equal(await page.innerText('#rearSize'),'1080 × 1920 · 9:16')
   }
-  await click('rearFull')
   await page.waitForFunction(()=>{
     if(!document.querySelector('main.wide.rear #rearFull[aria-pressed=true]'))return false
     const bg=document.querySelector('#background'),ctx=bg.getContext('2d')
@@ -127,10 +145,13 @@ try{
     return color(5,y)==='100'&&color(bg.width-5,y)==='001'&&color(x,5)==='010'&&color(x,bg.height-5)==='110'
   })
   const rect=await page.locator('#viewfinder').boundingBox()
-  assert.ok(Math.abs(rect.width-rect.height*.75)<1)
+  assert.ok(Math.abs(rect.width-rect.height*9/16)<1)
+  assert.deepEqual(await page.locator('#avatar').evaluate(c=>[c.width,c.height]),[720,1280])
   await checkZoom(2)
   await click('rearFull')
   await page.waitForSelector('main.rear:not(.wide)')
+  assert.equal(await page.innerText('#rearSize'),'1080 × 1920 · 9:16')
+  await click('rearFull')
   await click('flip')
   await checkFront()
   await click('flip')
@@ -150,7 +171,7 @@ try{
   for(const z of [.5,1,2])assert.ok(state.requests.some(r=>r.target===z))
   assert.deepEqual([state.active,state.overlap,state.audio],[0,false,false])
   assert.deepEqual(errors,[])
-  console.log('Rear triple lens, verified zoom, full frame, settings, reset, ignored constraints and cleanup OK')
+  console.log('Rear 9:16, late rotation, three zoom presets, full frame, settings, reset and cleanup OK')
 }finally{
   await browser.close()
   server.close()

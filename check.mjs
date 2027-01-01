@@ -109,9 +109,9 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.6':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.7':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
-   assert.equal(await page.innerText('#version'),'V18.6')
+   assert.equal(await page.innerText('#version'),'V18.7')
    assert.ok(await page.isVisible('#version'))
    return page
  }
@@ -845,7 +845,7 @@ try{
      assert.equal(await page.getAttribute('#points','aria-pressed'),'true')
      assert.equal(await page.isVisible('#square'),!rear)
      assert.equal(await page.isVisible('#wide'),!rear)
-     if(rear)assert.equal(await page.locator('main.square,main.wide').count(),0)
+     if(rear)assert.equal(await page.locator('main.rear.wide').count(),1)
      const {mirrors,active,lens}=await page.evaluate(()=>({
        mirrors:[...document.querySelectorAll('main canvas,video')].map(el=>getComputedStyle(el).transform!=='none'),
        active:window.cameras.filter(s=>s.active).length,

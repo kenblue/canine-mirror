@@ -1,7 +1,7 @@
 import {createRig,downloadModel} from './rig.mjs?v=18'
 import {widenCamera} from './wide.mjs?v=1'
-import {frontInputs,frontKind,matchesUltraFormat,requestUltraFormat} from './portrait.mjs?v=2'
-import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=1'
+import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestRearPortrait} from './portrait.mjs?v=3'
+import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
@@ -75,6 +75,9 @@ function updateRearControls(){
   const name=track.label||'后置相机'
   get('rearName').textContent=name
   get('rearValue').textContent=zoomText(zoom)
+  const w=video.videoWidth,h=video.videoHeight
+  const label=matchesFormat(video)?'9:16':w===h?'方形':h>w?'竖向':'横向'
+  get('rearSize').textContent=w&&h?w+' × '+h+' · '+label:'读取画面中…'
   rearFull.disabled=flip.disabled
   for(const button of presets){
     const target=Number(button.dataset.zoom)
@@ -91,6 +94,8 @@ for(const button of presets)button.onclick=async()=>{
   if(!live||facing!=='environment'||flip.disabled||button.disabled)return
   const current=session,track=stream.getVideoTracks()[0],target=Number(button.dataset.zoom)
   if(atZoom(track.getSettings().zoom,target))return
+  clearTimeout(portraitTimer)
+  retried=false
   clearTimeout(noticeTimer)
   notice.hidden=true
   revision++
@@ -105,6 +110,7 @@ for(const button of presets)button.onclick=async()=>{
       updateRearControls()
       // Discard old pose, mask and identity before drawing the new view.
       resize()
+      schedulePortraitCheck()
     }
   }
 }
@@ -123,7 +129,7 @@ function showWideStatus(){
   }
   const w=video.videoWidth,h=video.videoHeight
   showNotice(squareSelected()?(w===h?'前置超广角 · 正方形':'相机未返回正方形，已居中取景'):
-    matchesUltraFormat(video,false)?'前置超广角 · 竖向 9:16':
+    matchesFormat(video)?'前置超广角 · 竖向 9:16':
     h>w?'未收到 9:16，已保留竖向 '+w+' × '+h:
     '相机返回'+(w===h?'方形':'横向')+'，已保留完整画面')
 }
@@ -147,7 +153,7 @@ async function changeUltraFormat(squareMode,retry=false){
     // Keep the frame the camera can still deliver.
   }finally{
     if(current===session){
-      retried=retry||!matchesUltraFormat(video,squareMode)
+      retried=retry||!matchesFormat(video,squareMode)
       wide.disabled=square.disabled=flip.disabled=false
       selectFrame(true,squareMode)
       if(retry)resize()
@@ -157,14 +163,36 @@ async function changeUltraFormat(squareMode,retry=false){
     }
   }
 }
-// Retry once if Safari changes orientation or drops back to 3:4 after startup.
+// A late video rotation or a zoom change may undo the requested size.
+// Try once per switch and preserve the selected zoom, including 0.5×.
+async function repairRearFormat(){
+  const current=session,track=stream.getVideoTracks()[0]
+  const alive=()=>current===session&&innerWidth<innerHeight
+  const {zoom}=rearZoomState(track)
+  retried=true
+  revision++
+  get('photo').disabled=flip.disabled=wide.disabled=true
+  updateRearControls()
+  try{
+    await requestRearPortrait(track,video,alive)
+    if(current===session&&zoom!=null)await setRearZoom(track,zoom,()=>current===session)
+  }finally{
+    if(current===session){
+      flip.disabled=wide.disabled=false
+      resize()
+      updateRearControls()
+    }
+  }
+}
 function schedulePortraitCheck(){
   clearTimeout(portraitTimer)
-  const needsRetry=()=>live&&usingUltra&&!retried&&!wide.disabled&&innerWidth<innerHeight&&
-    !matchesUltraFormat(video,squareSelected())
+  const needsRetry=()=>live&&(usingUltra||facing==='environment')&&!retried&&!wide.disabled&&
+    innerWidth<innerHeight&&!matchesFormat(video,usingUltra&&squareSelected())
   if(!needsRetry())return
   portraitTimer=setTimeout(()=>{
-    if(needsRetry())changeUltraFormat(squareSelected(),true)
+    if(!needsRetry())return
+    if(facing==='environment')repairRearFormat()
+    else changeUltraFormat(squareSelected(),true)
   },500)
 }
 window.matchMedia('(orientation: portrait)').addEventListener('change',()=>{
@@ -373,9 +401,10 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   }
   const id=front&&!fallback&&lenses?.ultra?(wantWide?lenses.ultra:lenses.normal):null
   const ultra=!!id&&wantWide
+  const rearPortrait=!front&&innerHeight>innerWidth
   const options={
     facingMode:strict?{exact:target}:target,
-    width:{ideal:960},height:{ideal:1280},
+    width:{ideal:rearPortrait?1080:960},height:{ideal:rearPortrait?1920:1280},
     ...(front?{resizeMode:{ideal:'none'}}:{}),
     ...(id?{deviceId:{exact:id}}:{})
   }
@@ -426,13 +455,18 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
     (deviceId?deviceId===lenses.ultra:frontKind(track.label)==='ultra')
   if(ultra&&!usingUltra)throw new Error('无法确认前置超广角镜头')
   if(facing==='environment'){
+    if(innerHeight>innerWidth){
+      await requestRearPortrait(track,video,()=>current===session&&innerHeight>innerWidth)
+      if(current!==session)return false
+      retried=!matchesFormat(video)
+    }
     const actual=await setRearZoom(track,1,()=>current===session)
     if(current!==session)return false
     if(actual!=null&&!atZoom(actual,1))showNotice('后置相机未切到 1×，当前 '+zoomText(actual))
   }else if(usingUltra){
     await requestUltraFormat(track,video,()=>current===session,{square:squareSelected()})
     if(current!==session)return false
-    retried=!matchesUltraFormat(video,squareSelected())
+    retried=!matchesFormat(video,squareSelected())
   }else if(facing==='user'&&wantWide){
     const restore=await widenCamera(track)
     if(current!==session)return false
@@ -457,6 +491,7 @@ function resumeCamera(){
   intro.hidden=version.hidden=true
   lastTime=-1
   if(usingUltra&&notice.hidden)showWideStatus()
+  if(facing==='environment')schedulePortraitCheck()
   tick()
 }
 start.onclick=async()=>{

@@ -29,21 +29,20 @@ async function settle(video,alive,square){
     same=w&&h&&size===last&&video.readyState>=2?same+1:0
     last=size
     // An old 3:4 frame may still be stable briefly after an HD request.
-    if(same>=4&&(square===undefined||matchesUltraFormat(video,square)))return
+    if(same>=4&&(square===undefined||matchesFormat(video,square)))return
     if(same>=9)return
   }
 }
 
 // The video element is the source for the AR scene. Track dimensions may
 // refer to the camera's pre-rotation buffer, especially during a switch.
-export function matchesUltraFormat(video,square){
+export function matchesFormat(video,square=false){
   const w=video.videoWidth,h=video.videoHeight
   return w>0&&h>0&&(square?w===h:w*16===h*9)
 }
 
 export async function requestUltraFormat(track,video,alive,{square=false,settled=settle}={}){
   if(!alive())return
-  const matches=()=>matchesUltraFormat(video,square)
   const initial=track.getSettings()
   if(initial.facingMode==='environment')return
   const original=track.getConstraints?.()??{}
@@ -55,12 +54,23 @@ export async function requestUltraFormat(track,video,alive,{square=false,settled
       if(alive())try{await track.applyConstraints({advanced:[{zoom:min}]})}catch{}
     }
   }
+  return requestFormat(track,video,alive,square,settled,original)
+}
+
+export async function requestRearPortrait(track,video,alive,settled=settle){
+  // A rear format change must never reuse the front's minimum-zoom logic.
+  if(!alive()||track.getSettings().facingMode==='user')return
+  return requestFormat(track,video,alive,false,settled,track.getConstraints?.()??{})
+}
+
+async function requestFormat(track,video,alive,square,settled,original){
+  const matches=()=>matchesFormat(video,square)
   await settled(video,alive)
   if(!alive()||matches()||!track.applyConstraints)return
 
   let changed=false
-  // The iPhone front ultra-wide returned 1080 x 1920 for a 1920 x 1080
-  // request in diagnostics. Repeat that exact request on the live track.
+  // The iPhone front ultra-wide and rear cameras returned 1080 x 1920
+  // for 1920 x 1080 in diagnostics. Repeat that request on the live track.
   // Try both conventions before settling for a shorter portrait format.
   const formats=square?[[1280,1280],[1080,1080],[720,720]]:
     [[1920,1080],[1080,1920],[1280,720],[720,1280]]
