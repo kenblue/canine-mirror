@@ -415,6 +415,31 @@ export async function createRig(canvas,progress=()=>{}){
     renderer.render(scene,view)
     if(clip)renderer.setScissorTest(false)
   }
+  // Render the current pose into the photo at camera resolution without
+  // keeping a full 4K multisampled depth and color buffer on the phone.
+  // Offset only the viewport, preserving the body's projection matrix.
+  let lastClip
+  function drawPhoto(ctx){
+    const {width,height}=ctx.canvas
+    const tw=canvas.width,th=canvas.height
+    ctx.save()
+    try{
+      if(lastClip){
+        ctx.beginPath()
+        ctx.rect(lastClip.left*width,0,(lastClip.right-lastClip.left)*width,height)
+        ctx.clip()
+      }
+      for(let y=0;y<height;y+=th)for(let x=0;x<width;x+=tw){
+        renderer.setViewport(-x,th+y-height,width,height)
+        renderer.render(scene,camera)
+        ctx.drawImage(canvas,x,y)
+      }
+    }finally{
+      ctx.restore()
+      renderer.setViewport(0,0,tw,th)
+      render(lastClip)
+    }
+  }
   let aspect=1,scale=1,first=true,leftIndex=12
   function resize(outputWidth=0,outputHeight=outputWidth){
     const width=canvas.clientWidth||innerWidth,height=canvas.clientHeight||innerHeight
@@ -1008,6 +1033,7 @@ export async function createRig(canvas,progress=()=>{}){
       animateHand(side,tracked,state)
     }
     first=false
+    lastClip=clip
     render(clip)
     return true
   }
@@ -1022,6 +1048,6 @@ export async function createRig(canvas,progress=()=>{}){
       return projectPoint(position,prefix==='upper_arm.'?0:armView.getComponent(sides.indexOf(side)))
     })
   }
-  return {preview,update,resize,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}
+  return {preview,update,resize,drawPhoto,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}
 }
 

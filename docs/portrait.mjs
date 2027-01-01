@@ -18,7 +18,7 @@ export function frontInputs(devices){
 }
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-async function settle(video,alive,square){
+async function settle(video,alive,square,minHeight=0){
   // Track settings can temporarily say "portrait" before frames arrive
   // with rotation metadata. Measure the element used for tracking/photos.
   let last='',same=0
@@ -29,7 +29,7 @@ async function settle(video,alive,square){
     same=w&&h&&size===last&&video.readyState>=2?same+1:0
     last=size
     // An old 3:4 frame may still be stable briefly after an HD request.
-    if(same>=4&&(square===undefined||matchesFormat(video,square)))return
+    if(same>=4&&h>=minHeight&&(square===undefined||matchesFormat(video,square)))return
     if(same>=9)return
   }
 }
@@ -60,25 +60,28 @@ export async function requestUltraFormat(track,video,alive,{square=false,settled
 export async function requestRearPortrait(track,video,alive,settled=settle){
   // A rear format change must never reuse the front's minimum-zoom logic.
   if(!alive()||track.getSettings().facingMode==='user')return
-  return requestFormat(track,video,alive,false,settled,track.getConstraints?.()??{})
+  return requestFormat(track,video,alive,false,settled,track.getConstraints?.()??{},true)
 }
 
-async function requestFormat(track,video,alive,square,settled,original){
+async function requestFormat(track,video,alive,square,settled,original,rear=false){
   const matches=()=>matchesFormat(video,square)
   await settled(video,alive)
-  if(!alive()||matches()||!track.applyConstraints)return
+  if(!alive()||!track.applyConstraints)return
 
   let changed=false
-  // The iPhone front ultra-wide and rear cameras returned 1080 x 1920
-  // for 1920 x 1080 in diagnostics. Repeat that request on the live track.
-  // Try both conventions before settling for a shorter portrait format.
+  // The iPhone reports portrait frames for landscape presets. Try both
+  // conventions, including an upgrade when a 9:16 stream is only 720p.
   const formats=square?[[1280,1280],[1080,1080],[720,720]]:
     [[1920,1080],[1080,1920],[1280,720],[720,1280]]
+  if(rear)formats.unshift([3840,2160],[2160,3840])
   const portrait=()=>video.videoWidth>0&&video.videoHeight>video.videoWidth
-  let fallback=original
+  let fallback=original,best=matches()?video.videoHeight:0
   const alternatives=square?[]:[[1280,960],[960,1280]]
   for(const [index,[width,height]] of [...formats,...alternatives].entries()){
-    if(!alive()||matches())return
+    if(!alive())return
+    const desired=rear?Math.max(width,height):0
+    if(matches()&&video.videoHeight>=desired)return
+    if(best>=desired&&best>0)break
     if(index>=formats.length&&portrait())return
     const request={width:{exact:width},height:{exact:height}}
     try{
@@ -88,10 +91,13 @@ async function requestFormat(track,video,alive,square,settled,original){
       if(error.name==='NotAllowedError'||error.name==='NotReadableError')break
       continue
     }
-    await settled(video,alive,square)
-    if(!square&&portrait())fallback=request
+    await settled(video,alive,square,desired)
+    if(matches()&&video.videoHeight>best){
+      best=video.videoHeight
+      fallback=request
+    }else if(!best&&!square&&portrait())fallback=request
   }
-  if(changed&&alive()&&!matches()&&(square||!portrait())){
+  if(changed&&alive()&&(best?(!matches()||video.videoHeight<best):square||!portrait())){
     try{await track.applyConstraints(fallback)}catch{}
     await settled(video,alive)
   }

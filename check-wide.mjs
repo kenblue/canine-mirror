@@ -118,14 +118,30 @@ test('rear capture trusts delivered frames, negotiates 720p and leaves 2× untou
     }
   },{width:1080,height:1920,facingMode:'environment',zoom:2})
   await requestRearPortrait(rear,video,()=>true,immediate.settled)
-  assert.deepEqual(rear.calls.map(c=>[c.width.exact,c.height.exact]),[[1920,1080],[1080,1920],[1280,720]])
+  assert.deepEqual(rear.calls.map(c=>[c.width.exact,c.height.exact]),[[3840,2160],[2160,3840],[1920,1080],[1080,1920],[1280,720]])
   assert.equal(rear.calls.some(c=>c.advanced||c.zoom),false)
   assert.equal(rear.getSettings().zoom,2)
   assert.equal(video.videoHeight,1280)
 })
 
-test('rear 9:16 is reused and a fixed landscape stream is restored if portrait fails',async()=>{
+test('a 720p rear stream upgrades to UHD even when it already matches 9:16',async()=>{
+  const video={videoWidth:720,videoHeight:1280}
+  const rear=camera({},request=>Object.assign(video,{videoWidth:request.height.exact,videoHeight:request.width.exact}),{facingMode:'environment'})
+  await requestRearPortrait(rear,video,()=>true,immediate.settled)
+  assert.equal(rear.calls.length,1)
+  assert.deepEqual(video,{videoWidth:2160,videoHeight:3840})
+})
+
+test('keep working full HD when 4K requests are rejected',async()=>{
   const video={videoWidth:1080,videoHeight:1920}
+  const rear=camera({},()=>{throw new DOMException('Unsupported','OverconstrainedError')},{facingMode:'environment'})
+  await requestRearPortrait(rear,video,()=>true,immediate.settled)
+  assert.equal(rear.calls.length,2)
+  assert.deepEqual(video,{videoWidth:1080,videoHeight:1920})
+})
+
+test('rear UHD is reused and a fixed landscape stream is restored if portrait fails',async()=>{
+  const video={videoWidth:2160,videoHeight:3840}
   const rear=camera({},()=>({}),{facingMode:'environment'})
   await requestRearPortrait(rear,video,()=>true,immediate.settled)
   assert.equal(rear.calls.length,0)

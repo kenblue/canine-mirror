@@ -1,6 +1,6 @@
-import {createRig,downloadModel} from './rig.mjs?v=18'
+import {createRig,downloadModel} from './rig.mjs?v=19'
 import {widenCamera} from './wide.mjs?v=1'
-import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestRearPortrait} from './portrait.mjs?v=3'
+import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestRearPortrait} from './portrait.mjs?v=4'
 import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
@@ -33,7 +33,7 @@ let maskData,filter,fillScene
 let videoCallback=false
 let facing='user',noticeTimer
 let frontFrame='cover',activeFrame='cover',restoreCamera
-let lenses,usingUltra=false,portraitTimer,retried=false
+let lenses,usingUltra=false,portraitTimer,retried=false,rearHeight=0
 const wideSelected=()=>wide.getAttribute('aria-pressed')==='true'
 const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
 let trackArms=true,trackHands=true
@@ -41,6 +41,25 @@ let trackArms=true,trackHands=true
 function resize(){
   revision++
   const w=video.videoWidth,h=video.videoHeight
+  if(live&&facing==='environment'&&w&&h){
+    // Keep camera pixels separate from the tracker and the multisampled
+    // WebGL preview. Crop to the viewport only in the opt-in fill mode.
+    const full=activeFrame==='wide'
+    if(full)stage.style.setProperty('--source-ratio',String(w/h))
+    const aspect=full?w/h:innerWidth/innerHeight
+    const height=Math.min(h,w/aspect,3840/Math.max(1,aspect))
+    const bw=Math.round(height*aspect),bh=Math.round(height)
+    const scale=Math.min(1,1920/Math.max(bw,bh))
+    const rw=Math.round(bw*scale),rh=Math.round(bh*scale)
+    rig?.resize(rw,rh)
+    overlay.width=rw
+    overlay.height=rh
+    background.width=bw
+    background.height=bh
+    resetSubject()
+    match?.reset()
+    return
+  }
   if(activeFrame==='wide'&&w&&h){
     // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
     stage.style.setProperty('--source-ratio',String(w/h))
@@ -76,7 +95,7 @@ function updateRearControls(){
   get('rearName').textContent=name
   get('rearValue').textContent=zoomText(zoom)
   const w=video.videoWidth,h=video.videoHeight
-  const label=matchesFormat(video)?'9:16':w===h?'方形':h>w?'竖向':'横向'
+  const label=Math.max(w,h)>=3840&&Math.min(w,h)>=2160?'4K':matchesFormat(video)?'9:16':w===h?'方形':h>w?'竖向':'横向'
   get('rearSize').textContent=w&&h?w+' × '+h+' · '+label:'读取画面中…'
   rearFull.disabled=flip.disabled
   for(const button of presets){
@@ -137,7 +156,7 @@ video.addEventListener('resize',()=>{
   if(!live||wide.disabled||!video.videoWidth||!video.videoHeight)return
   updateLensInfo()
   updateRearControls()
-  if(activeFrame!=='cover')resize()
+  if(activeFrame!=='cover'||facing==='environment')resize()
   schedulePortraitCheck()
 })
 // Reconfigure the same lens for a square capture or a return to 9:16.
@@ -187,7 +206,8 @@ async function repairRearFormat(){
 function schedulePortraitCheck(){
   clearTimeout(portraitTimer)
   const needsRetry=()=>live&&(usingUltra||facing==='environment')&&!retried&&!wide.disabled&&
-    innerWidth<innerHeight&&!matchesFormat(video,usingUltra&&squareSelected())
+    innerWidth<innerHeight&&(!matchesFormat(video,usingUltra&&squareSelected())||
+      (facing==='environment'&&video.videoHeight<rearHeight))
   if(!needsRetry())return
   portraitTimer=setTimeout(()=>{
     if(!needsRetry())return
@@ -340,6 +360,7 @@ function releaseCamera(){
   revision++
   clearTimeout(portraitTimer)
   usingUltra=retried=false
+  rearHeight=0
   get('lensInfo').hidden=true
   rearFull.hidden=rearZoom.hidden=true
   match=ownerRequest=null
@@ -376,7 +397,7 @@ function stop(){
   start.disabled=false
   start.textContent='开启前置摄像头'
   status.textContent='预览'
-  if(activeFrame==='cover')rig?.preview()
+  if(activeFrame==='cover')resize()
   else updateFraming()
 }
 function fail(error){
@@ -404,7 +425,7 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   const rearPortrait=!front&&innerHeight>innerWidth
   const options={
     facingMode:strict?{exact:target}:target,
-    width:{ideal:rearPortrait?1080:960},height:{ideal:rearPortrait?1920:1280},
+    width:{ideal:front?960:rearPortrait?2160:3840},height:{ideal:front?1280:rearPortrait?3840:2160},
     ...(front?{resizeMode:{ideal:'none'}}:{}),
     ...(id?{deviceId:{exact:id}}:{})
   }
@@ -459,6 +480,7 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
       await requestRearPortrait(track,video,()=>current===session&&innerHeight>innerWidth)
       if(current!==session)return false
       retried=!matchesFormat(video)
+      if(!retried)rearHeight=video.videoHeight
     }
     const actual=await setRearZoom(track,1,()=>current===session)
     if(current!==session)return false
@@ -480,7 +502,7 @@ function resumeCamera(){
   live=true
   const previous=activeFrame
   updateFraming()
-  if(previous===activeFrame&&activeFrame!=='cover')resize()
+  if(previous===activeFrame)resize()
   prepareOwner()
   filter=createTrackingFilter()
   videoCallback=typeof video.requestVideoFrameCallback==='function'
@@ -620,10 +642,12 @@ const bodyPoints=new Set([11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32])
 const facePoints=new Set([1,10,33,61,152,263,291,468,473])
 const bodyLines=HolisticLandmarker.POSE_CONNECTIONS.filter(({start,end})=>bodyPoints.has(start)&&bodyPoints.has(end))
 function drawPoints([x,y,w,h],result,pose,hands,rendered){
-  // Draw this exact input frame, not the video element which may have advanced.
+  const sx=overlay.width/background.width,sy=overlay.height/background.height
+  x*=sx;y*=sy;w*=sx;h*=sy
+  // Use the same camera source as the scene, including any verified snapshot.
   pen.clearRect(0,0,overlay.width,overlay.height)
   pen.globalAlpha=.8
-  pen.drawImage(frame,x,y,w,h)
+  pen.drawImage(backgroundSource(),x,y,w,h)
   pen.globalAlpha=1
   pen.lineCap=pen.lineJoin='round'
   const unit=overlay.height/Math.max(1,overlay.clientHeight)
@@ -694,7 +718,7 @@ function renderFrame(result,ratio,crop,box,now,clip){
   if(status.textContent!==label)status.textContent=label
 }
 function backgroundSource(){
-  if(activeFrame==='cover')return frame
+  if(activeFrame==='cover'&&facing==='user')return frame
   return ownerOnly?snapshot:video
 }
 function noOwner(box,label){
@@ -752,7 +776,7 @@ async function tick(){
     if(ownerOnly){
       // Both the background and the masked Holistic input must depict the
       // frame that was verified, even if the camera advances during inference.
-      if(activeFrame!=='cover'){
+      if(activeFrame!=='cover'||facing==='environment'){
         if(snapshot.width!==video.videoWidth||snapshot.height!==video.videoHeight){
           snapshot.width=video.videoWidth
           snapshot.height=video.videoHeight
@@ -797,8 +821,9 @@ async function tick(){
 }
 get('photo').onclick=()=>{
   const image=document.createElement('canvas')
-  image.width=avatar.width
-  image.height=avatar.height
+  const rear=facing==='environment'
+  image.width=rear?background.width:avatar.width
+  image.height=rear?background.height:avatar.height
   const pen=image.getContext('2d')
   pen.fillStyle='#52477d'
   pen.fillRect(0,0,image.width,image.height)
@@ -807,8 +832,11 @@ get('photo').onclick=()=>{
     pen.scale(-1,1)
   }
   pen.drawImage(background,0,0,image.width,image.height)
-  pen.drawImage(avatar,0,0)
+  if(rear&&(image.width>avatar.width||image.height>avatar.height))rig.drawPhoto(pen)
+  else pen.drawImage(avatar,0,0)
   image.toBlob(blob=>{
+    image.width=image.height=0
+    if(!blob)return showNotice('照片未能保存，请重试')
     const link=document.createElement('a')
     link.download='Canine-'+Date.now()+'.png'
     link.href=URL.createObjectURL(blob)
