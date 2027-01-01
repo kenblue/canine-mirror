@@ -268,6 +268,34 @@ function showSettings(open){
 }
 settings.onclick=()=>showSettings(settings.getAttribute('aria-expanded')!=='true')
 get('diagnostics').onclick=()=>stop()
+// Use the completed click so restoring controls under the second tap
+// can't dispatch that same tap to the shutter. Exclude nested button icons.
+let tapStart,lastTap
+function clearTaps(){tapStart=lastTap=null}
+const onControl=event=>event.target.closest('button,a')
+const distanceFromTap=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)
+stage.addEventListener('pointerdown',event=>{
+  if(!live||!event.isPrimary||event.button!==0||onControl(event))return clearTaps()
+  tapStart=event
+},true)
+stage.addEventListener('pointercancel',clearTaps)
+stage.addEventListener('pointermove',event=>{
+  if(tapStart&&distanceFromTap(event,tapStart)>18)clearTaps()
+})
+stage.addEventListener('click',event=>{
+  if(!live||!tapStart||onControl(event)||event.timeStamp-tapStart.timeStamp>450||
+     distanceFromTap(event,tapStart)>18)return clearTaps()
+  const tap=tapStart
+  tapStart=null
+  if(!lastTap||tap.pointerType!==lastTap.pointerType||tap.timeStamp-lastTap.timeStamp>380||
+     distanceFromTap(tap,lastTap)>36){
+    lastTap=tap
+    return
+  }
+  clearTaps()
+  if(!controls.hidden)showSettings(false)
+  controls.hidden=!controls.hidden
+})
 function resetSubject(){
   filter=createTrackingFilter()
   fillScene=null
@@ -357,6 +385,7 @@ handSwitch.onclick=()=>{
   handSwitch.setAttribute('aria-pressed',String(trackHands))
 }
 function releaseCamera(){
+  clearTaps()
   revision++
   clearTimeout(portraitTimer)
   usingUltra=retried=false
@@ -546,6 +575,7 @@ async function switchCamera(target,wantWide=wideSelected()){
   try{
     if(!await openCamera(target,current,{strict:true,oldId,wantWide}))return
     if(target==='user')selectFrame(wantWide,squareSelected())
+    else rearFull.setAttribute('aria-pressed','true')
   }catch(error){
     if(current!==session)return
     releaseCamera()

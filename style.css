@@ -1,6 +1,6 @@
 *{box-sizing:border-box}
 body{margin:0;background:#10101c;color:white;font-family:system-ui,"Microsoft YaHei",sans-serif}
-main{height:100dvh;position:relative;overflow:hidden;isolation:isolate;background:#10101c}
+main{height:100dvh;position:relative;overflow:hidden;isolation:isolate;background:#10101c;touch-action:manipulation;user-select:none;-webkit-user-select:none}
 #viewfinder{position:absolute;inset:0;margin:auto;background:radial-gradient(ellipse at 50% 39%,#b8a9fd 0%,#6859aa 42%,#282546 75%,#151525)}
 main.square #viewfinder{width:min(100vw,100dvh);height:min(100vw,100dvh)}
 main.wide #viewfinder{width:min(100vw,calc(100dvh * var(--source-ratio)));height:min(100dvh,calc(100vw / var(--source-ratio)))}
