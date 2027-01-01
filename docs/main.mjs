@@ -21,7 +21,14 @@ const settings=get('settings'),square=get('square'),wide=get('wide')
 const rearFull=get('rearFull'),rearZoom=get('rearZoom')
 const presets=rearZoom.querySelectorAll('button[data-zoom]')
 const owner=get('owner')
-const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner,get('diagnostics')]
+const poseQuality=get('poseQuality'),qualityLabel=get('qualityLabel')
+const qualityButtons=poseQuality.querySelectorAll('button[data-quality]')
+const poseModels={
+  full:{name:'Full',file:'holistic_landmarker_full.task',bytes:17304171},
+  lite:{name:'Lite',file:'holistic_landmarker.task',bytes:13683609}
+}
+let quality='full'
+const menuControls=[status,points,arms,handSwitch,flip,lockFront,get('mode'),owner,get('diagnostics'),poseQuality]
 const subject=document.createElement('canvas'),subjectCtx=subject.getContext('2d')
 const snapshot=document.createElement('canvas'),snap=snapshot.getContext('2d')
 let ownerOnly=false,match,ownerStatus,checking=false,revision=0,ownerRequest
@@ -239,23 +246,64 @@ try{
   status.textContent='加载失败'
   intro.querySelector('p').textContent='请检查浏览器的 WebGL 支持并刷新页面'
 }
-async function loadTracker(current){
+async function loadTracker(kind,onProgress){
   const files=await FilesetResolver.forVisionTasks('./node_modules/@mediapipe/tasks-vision/wasm')
-  const model=await downloadModel('holistic_landmarker.task',13683609,percent=>{
-    if(current===session)progress('加载跟踪模型',percent)
-  })
-  return HolisticLandmarker.createFromOptions(files,{
+  const {file,bytes}=poseModels[kind]
+  const model=await downloadModel(file,bytes,onProgress)
+  const instance=await HolisticLandmarker.createFromOptions(files,{
     baseOptions:{modelAssetBuffer:model.getReader(),delegate:'CPU'},
     runningMode:'VIDEO',outputFaceBlendshapes:true,outputPoseSegmentationMasks:true,
     minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minHandLandmarksConfidence:.62
   })
+  return {instance,kind}
+}
+function activateTracker({instance,kind}){
+  const previous=tracker
+  tracker=instance
+  quality=kind
+  for(const button of qualityButtons)button.setAttribute('aria-pressed',String(button.dataset.quality===kind))
+  previous?.close()
 }
 async function prepareTracker(current){
-  loading??=loadTracker(current).catch(error=>{loading=null;throw error})
+  if(tracker)return current===session
+  const report=percent=>{if(current===session)progress('加载跟踪模型',percent)}
+  loading??=loadTracker(quality,report).catch(error=>{
+    if(quality!=='full')throw error
+    return loadTracker('lite',report)
+  }).catch(error=>{loading=null;throw error})
   const next=await loading
   if(current!==session)return false
-  tracker=next
+  loading=null
+  if(next.kind!==quality)showNotice('Full 加载失败，已改用 Lite')
+  activateTracker(next)
   return true
+}
+for(const button of qualityButtons)button.onclick=async()=>{
+  const kind=button.dataset.quality
+  if(!live||!tracker||flip.disabled||button.disabled||quality===kind)return
+  const current=session,previous=tracker
+  const active=()=>live&&current===session&&tracker===previous
+  for(const option of qualityButtons)option.disabled=true
+  const report=percent=>{
+    if(active())qualityLabel.textContent=poseModels[kind].name+' '+percent+'%'
+  }
+  report(0)
+  try{
+    // Keep tracking on the same camera until the replacement graph is ready.
+    const next=await loadTracker(kind,report)
+    if(!active()){
+      next.instance.close()
+      return
+    }
+    revision++
+    activateTracker(next)
+    resetSubject()
+  }catch{
+    if(active())showNotice('切换失败，继续使用 '+poseModels[quality].name)
+  }finally{
+    qualityLabel.textContent='身体追踪'
+    for(const option of qualityButtons)option.disabled=false
+  }
 }
 function updateOverlay(){
   const show=settings.getAttribute('aria-expanded')==='true'&&points.getAttribute('aria-pressed')==='true'
@@ -277,7 +325,7 @@ get('diagnostics').onclick=()=>stop()
 // can't dispatch that same tap to the shutter. Exclude nested button icons.
 let tapStart,lastTap
 function clearTaps(){tapStart=lastTap=null}
-const onControl=event=>event.target.closest('button,a')
+const onControl=event=>event.target.closest('button,a,#poseQuality')
 const distanceFromTap=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)
 stage.addEventListener('pointerdown',event=>{
   if(!live||!event.isPrimary||event.button!==0||onControl(event))return clearTaps()

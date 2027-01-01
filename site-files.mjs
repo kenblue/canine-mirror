@@ -1,7 +1,7 @@
 export const siteFiles = [
   'diagnostics.html','diagnostics.css','diagnostics.mjs','portrait.mjs','rear.mjs',
   'index.html','style.css','main.mjs','wide.mjs','rig.mjs','tracking.mjs','background.mjs','canine.bin',
-  'holistic_landmarker.task','face_detector.tflite','identity.mjs',
+  'holistic_landmarker.task','holistic_landmarker_full.task','face_detector.tflite','identity.mjs',
   'BodyMaterial_Base_color.jpg','T_BlueEyes_BC.jpg','PropsMaterial_Base_color.jpg',
   'T_Gray_Mohawk_BC.jpg','Tail2Material_Base_color.jpg','T_Latex_BC.jpg',
   'TattooMask.jpg','GoldMatcap.jpg',

@@ -2,6 +2,10 @@
 
 公开版 [打开兽镜 V18.11](https://kenblue.github.io/canine-mirror/?v=18.11)。欢迎页左上角兽镜标志下方显示当前版本号。前置广角默认开启。要试试挥爪，请在齿轮菜单中打开「手臂和手」。摄像头画面仅在当前浏览器处理。
 
+## 身体追踪
+
+V18.11 默认用 Full。点右下角齿轮，在「身体追踪」选择 Lite 可以降低计算量。切换前后镜头会保留选择，重新加载网页后默认用 Full。Full 首次加载失败时会自动尝试 Lite。手动切换时，原模型会一直工作到新模型就绪，切换失败会保留原来的选择。两档共用同一套半躺姿势、脸部表情和手部跟踪逻辑。
+
 ## 摄像头诊断
 
 在 AR 画面点右下角齿轮，选「摄像头诊断」。也可以在 Safari 直接[打开诊断页](https://kenblue.github.io/canine-mirror/diagnostics.html?v=9)，无需加载兽设。点「开始诊断」并允许相机访问。网页从前置开始，可以逐个选择浏览器列出的镜头。这些名称和数量可能与手机上的实体镜头不同。
@@ -98,7 +102,9 @@ V17 恢复了 V15 的头身比例和眼肩定位。手臂跟踪开启时，透�
 
 ## 依赖
 
-Three.js 0.180.0（MIT），MediaPipe Tasks Vision 0.10.22-rc.20250304（Apache 2.0）。跟踪模型使用 Google MediaPipe 的 [Holistic Landmarker float16 v1](https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/1/holistic_landmarker.task)。
+Three.js 0.180.0（MIT），MediaPipe Tasks Vision 0.10.22-rc.20250304（Apache 2.0）。Lite 使用 Google MediaPipe 的 [Holistic Landmarker float16 v1](https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/1/holistic_landmarker.task)。Full 是本项目重新组装的 Holistic 包，仅将身体关键点组件 `pose_landmarks_detector.tflite` 换成 [Pose Landmarker Full float16 v1](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task) 中的同名模型。
+
+如需重新打包，将上面的 Pose Landmarker Full 保存为 `.npm-cache/pose_landmarker_full.task`，在项目根目录运行 `python pack-full.py`。脚本会校验两个来源包并生成 `holistic_landmarker_full.task`。准备好上文的 Google 测试图后，运行 `node check-quality.mjs` 可验证两档的跟踪输出、半躺角度、切换和加载失败恢复。
 
 仅本人模式使用同一 Holistic 模型包中的 `face_detector.tflite` 定位人脸，并在浏览器中用 [@vladmandic/face-api 1.7.15](https://github.com/vladmandic/face-api) 的人脸特征模型做比对。
 

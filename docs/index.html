@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>兽镜 · Canine Mirror</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 <main>
@@ -45,6 +45,11 @@
 摄像头诊断
 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
 </a>
+<div id="poseQuality" role="group" aria-label="身体追踪模型" hidden>
+  <span id="qualityLabel" role="status">身体追踪</span>
+  <button data-quality="full" aria-pressed="true">Full</button>
+  <button data-quality="lite" aria-pressed="false">Lite</button>
+</div>
 <div id="lensInfo" hidden></div>
 <div id="notice" role="status" hidden></div>
 <div id="expressions" hidden></div>
@@ -52,7 +57,7 @@
 <footer hidden>
 <button id="mode" hidden>切换到影棚</button>
 <button id="photo" aria-label="拍照"></button>
-<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide rearZoom rearFull lockFront owner diagnostics mode">
+<button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide rearZoom rearFull lockFront owner diagnostics poseQuality mode">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
 <path d="M10 2h4l.5 2.5 2 .85 2.15-1.4 2.8 2.8-1.4 2.15.85 2 2.1.5v3.2l-2.1.5-.85 2 1.4 2.15-2.8 2.8-2.15-1.4-2 .85L14 22h-4l-.5-2.5-2-.85-2.15 1.4-2.8-2.8 1.4-2.15-.85-2L1 12.6V9.4l2.1-.5.85-2-1.4-2.15 2.8-2.8 2.15 1.4 2-.85Z"/>
 <circle cx="12" cy="12" r="3.6"/>
