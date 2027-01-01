@@ -57,6 +57,25 @@ export async function requestUltraFormat(track,video,alive,{square=false,settled
   return requestFormat(track,video,alive,square,settled,original)
 }
 
+export async function requestFrontPortrait(track,video,alive,settled=settle){
+  if(!alive()||track.getSettings().facingMode==='environment')return
+  await requestFormat(track,video,alive,false,settled,track.getConstraints?.()??{})
+  if(!alive()||!track.applyConstraints)return
+  // Some devices remember a digital zoom across lens or format changes.
+  // Keep the negotiated dimensions when returning the normal lens to 1×.
+  const {zoom}=track.getSettings()
+  if(!Number.isFinite(zoom)||zoom===1)return
+  let range
+  try{range=track.getCapabilities?.().zoom}catch{}
+  if(range?.min>1||range?.max<1)return
+  const constraints=track.getConstraints?.()??{}
+  try{
+    await track.applyConstraints({...constraints,advanced:[{zoom:1}]})
+  }catch{
+    // Zoom is optional. The menu reports the actual value from the track.
+  }
+}
+
 export async function requestRearPortrait(track,video,alive,settled=settle){
   // A rear format change must never reuse the front's minimum-zoom logic.
   if(!alive()||track.getSettings().facingMode==='user')return
@@ -79,7 +98,7 @@ async function requestFormat(track,video,alive,square,settled,original,rear=fals
   const alternatives=square?[]:[[1280,960],[960,1280]]
   for(const [index,[width,height]] of [...formats,...alternatives].entries()){
     if(!alive())return
-    const desired=rear?Math.max(width,height):0
+    const desired=square||index>=formats.length?0:Math.max(width,height)
     if(matches()&&video.videoHeight>=desired)return
     if(best>=desired&&best>0)break
     if(index>=formats.length&&portrait())return

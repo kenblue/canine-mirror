@@ -61,6 +61,10 @@ try{
       track.getConstraints=()=>structuredClone(constraints)
       track.applyConstraints=async request=>{
         const target=value(request.zoom??request.advanced?.find(c=>c.zoom!=null)?.zoom)
+        if(!rear&&request.width?.exact&&request.height?.exact){
+          source.width=request.height.exact
+          source.height=request.width.exact
+        }
         if(rear&&request.width?.exact&&request.height?.exact){
           const w=request.width.exact,h=request.height.exact
           t.sizes.push([w,h])
@@ -124,7 +128,7 @@ try{
     await page.waitForSelector('main:not(.rear) #flip:enabled')
     assert.ok(await page.isHidden('#rearZoom'))
     assert.ok(await page.isHidden('#rearFull'))
-    assert.equal(await page.evaluate(()=>document.querySelector('video').srcObject.getVideoTracks()[0].label),'前置相机')
+    assert.equal(await page.evaluate(()=>document.querySelector('video').srcObject.getVideoTracks()[0].label),'前置超广角相机')
   }
   const doubleTap=async(x,y)=>{
     await page.touchscreen.tap(x,y)

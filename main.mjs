@@ -1,6 +1,6 @@
 import {createRig,downloadModel} from './rig.mjs?v=19'
 import {widenCamera} from './wide.mjs?v=1'
-import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestRearPortrait} from './portrait.mjs?v=4'
+import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestFrontPortrait,requestRearPortrait} from './portrait.mjs?v=5'
 import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
@@ -32,11 +32,11 @@ let rig,stream,tracker,loading,live=false,studio=false,request,lastTime=-1,sessi
 let maskData,filter,fillScene
 let videoCallback=false
 let facing='user',noticeTimer
-let frontFrame='cover',activeFrame='cover',restoreCamera
+let activeFrame='cover',restoreCamera
 let lenses,usingUltra=false,portraitTimer,retried=false,rearHeight=0
 const wideSelected=()=>wide.getAttribute('aria-pressed')==='true'
 const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
-let trackArms=true,trackHands=true
+let trackArms=arms.getAttribute('aria-pressed')==='true',trackHands=true
 
 function resize(){
   revision++
@@ -76,7 +76,9 @@ function resize(){
   }else rig?.preview()
 }
 function updateFraming(){
-  const mode=!live?'cover':facing==='user'?frontFrame:
+  // Lens selection and viewfinder fit are independent. Both front lenses
+  // show every source pixel unless the user explicitly selects a square.
+  const mode=!live?'cover':facing==='user'?(squareSelected()?'square':'wide'):
     rearFull.getAttribute('aria-pressed')==='true'?'wide':'cover'
   if(activeFrame===mode)return
   activeFrame=mode
@@ -135,7 +137,7 @@ for(const button of presets)button.onclick=async()=>{
 }
 function updateLensInfo(){
   const info=get('lensInfo')
-  info.hidden=!live||facing!=='user'||settings.getAttribute('aria-expanded')!=='true'||!wideSelected()
+  info.hidden=!live||facing!=='user'||settings.getAttribute('aria-expanded')!=='true'
   if(info.hidden)return
   const z=stream.getVideoTracks()[0].getSettings().zoom
   info.textContent=(usingUltra?'前置超广角':'前置相机')+(Number.isFinite(z)?' · '+Number(z.toFixed(2))+'×':'')+
@@ -156,29 +158,31 @@ video.addEventListener('resize',()=>{
   if(!live||wide.disabled||!video.videoWidth||!video.videoHeight)return
   updateLensInfo()
   updateRearControls()
-  if(activeFrame!=='cover'||facing==='environment')resize()
+  resize()
   schedulePortraitCheck()
 })
 // Reconfigure the same lens for a square capture or a return to 9:16.
-async function changeUltraFormat(squareMode,retry=false){
+async function changeFrontFormat(squareMode,retry=false){
   clearTimeout(portraitTimer)
   const current=session
   revision++
   get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
   try{
-    await requestUltraFormat(stream.getVideoTracks()[0],video,
-      ()=>current===session&&(!retry||innerWidth<innerHeight),{square:squareMode})
+    const track=stream.getVideoTracks()[0]
+    const alive=()=>current===session&&(!retry||innerWidth<innerHeight)
+    if(usingUltra)await requestUltraFormat(track,video,alive,{square:squareMode})
+    else await requestFrontPortrait(track,video,alive)
   }catch{
     // Keep the frame the camera can still deliver.
   }finally{
     if(current===session){
       retried=retry||!matchesFormat(video,squareMode)
       wide.disabled=square.disabled=flip.disabled=false
-      selectFrame(true,squareMode)
+      selectFrame(wideSelected(),squareMode)
       if(retry)resize()
       else updateFraming()
       updateLensInfo()
-      showWideStatus()
+      if(usingUltra)showWideStatus()
     }
   }
 }
@@ -205,14 +209,15 @@ async function repairRearFormat(){
 }
 function schedulePortraitCheck(){
   clearTimeout(portraitTimer)
-  const needsRetry=()=>live&&(usingUltra||facing==='environment')&&!retried&&!wide.disabled&&
+  const needsPortrait=()=>usingUltra||facing==='environment'||(!wideSelected()&&!squareSelected())
+  const needsRetry=()=>live&&needsPortrait()&&!retried&&!wide.disabled&&
     innerWidth<innerHeight&&(!matchesFormat(video,usingUltra&&squareSelected())||
       (facing==='environment'&&video.videoHeight<rearHeight))
   if(!needsRetry())return
   portraitTimer=setTimeout(()=>{
     if(!needsRetry())return
     if(facing==='environment')repairRearFormat()
-    else changeUltraFormat(squareSelected(),true)
+    else changeFrontFormat(squareSelected(),true)
   },500)
 }
 window.matchMedia('(orientation: portrait)').addEventListener('change',()=>{
@@ -330,7 +335,6 @@ function showNotice(message){
   noticeTimer=setTimeout(()=>{notice.hidden=true},3000)
 }
 function selectFrame(isWide,isSquare){
-  frontFrame=isSquare?'square':isWide?'wide':'cover'
   square.setAttribute('aria-pressed',String(isSquare))
   wide.setAttribute('aria-pressed',String(isWide))
 }
@@ -339,13 +343,14 @@ async function toggleFrame(mode){
   // A dedicated lens and the square viewfinder can operate independently.
   if(lenses?.ultra){
     if(mode==='wide')return switchCamera('user',!wideSelected())
-    if(usingUltra)return changeUltraFormat(!squareSelected())
+    if(usingUltra||squareSelected())return changeFrontFormat(!squareSelected())
     selectFrame(wideSelected(),!squareSelected())
     updateFraming()
     return
   }
   const current=session
-  const next=frontFrame===mode?'cover':mode
+  const nextWide=mode==='wide'&&!wideSelected()
+  const nextSquare=mode==='square'&&!squareSelected()
   revision++
   get('photo').disabled=true
   wide.disabled=square.disabled=flip.disabled=true
@@ -353,8 +358,12 @@ async function toggleFrame(mode){
   notice.hidden=true
   let restore
   try{
-    if(next==='wide')restore=await widenCamera(stream.getVideoTracks()[0])
-    else if(restoreCamera)await restoreCamera.reset()
+    const track=stream.getVideoTracks()[0]
+    if(nextWide)restore=await widenCamera(track)
+    else{
+      if(restoreCamera)await restoreCamera.reset()
+      if(!nextSquare)await requestFrontPortrait(track,video,()=>current===session)
+    }
   }catch{
     if(current===session)showNotice('镜头未能恢复，请切换镜头后再试')
   }finally{
@@ -362,10 +371,13 @@ async function toggleFrame(mode){
   }
   if(current!==session||!live)return
   restoreCamera=restore
-  selectFrame(next==='wide',next==='square')
+  selectFrame(nextWide,nextSquare)
+  retried=!matchesFormat(video)
+  const previous=activeFrame
   updateFraming()
+  if(previous===activeFrame)resize()
   updateLensInfo()
-  if(next==='wide')showWideStatus()
+  if(nextWide)showWideStatus()
 }
 square.onclick=()=>toggleFrame('square')
 wide.onclick=()=>toggleFrame('wide')
@@ -454,7 +466,8 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
   const rearPortrait=!front&&innerHeight>innerWidth
   const options={
     facingMode:strict?{exact:target}:target,
-    width:{ideal:front?960:rearPortrait?2160:3840},height:{ideal:front?1280:rearPortrait?3840:2160},
+    width:{ideal:front?(wantWide?960:1080):rearPortrait?2160:3840},
+    height:{ideal:front?(wantWide?1280:1920):rearPortrait?3840:2160},
     ...(front?{resizeMode:{ideal:'none'}}:{}),
     ...(id?{deviceId:{exact:id}}:{})
   }
@@ -522,6 +535,10 @@ async function openCamera(target,current,{strict=false,oldId,wantWide=wideSelect
     const restore=await widenCamera(track)
     if(current!==session)return false
     restoreCamera=restore
+  }else if(facing==='user'){
+    await requestFrontPortrait(track,video,()=>current===session)
+    if(current!==session)return false
+    retried=!matchesFormat(video)
   }
   stage.classList.toggle('rear',facing==='environment')
   flip.querySelector('span').textContent=facing==='environment'?'切到前置':'切到后置'
@@ -542,7 +559,7 @@ function resumeCamera(){
   intro.hidden=version.hidden=true
   lastTime=-1
   if(usingUltra&&notice.hidden)showWideStatus()
-  if(facing==='environment')schedulePortraitCheck()
+  schedulePortraitCheck()
   tick()
 }
 start.onclick=async()=>{
@@ -748,7 +765,6 @@ function renderFrame(result,ratio,crop,box,now,clip){
   if(status.textContent!==label)status.textContent=label
 }
 function backgroundSource(){
-  if(activeFrame==='cover'&&facing==='user')return frame
   return ownerOnly?snapshot:video
 }
 function noOwner(box,label){
@@ -806,13 +822,11 @@ async function tick(){
     if(ownerOnly){
       // Both the background and the masked Holistic input must depict the
       // frame that was verified, even if the camera advances during inference.
-      if(activeFrame!=='cover'||facing==='environment'){
-        if(snapshot.width!==video.videoWidth||snapshot.height!==video.videoHeight){
-          snapshot.width=video.videoWidth
-          snapshot.height=video.videoHeight
-        }
-        snap.drawImage(video,0,0)
+      if(snapshot.width!==video.videoWidth||snapshot.height!==video.videoHeight){
+        snapshot.width=video.videoWidth
+        snapshot.height=video.videoHeight
       }
+      snap.drawImage(video,0,0)
       if(!match)return noOwner(box,ownerStatus)
       const current=revision
       checking=true

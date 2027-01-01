@@ -109,9 +109,9 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.9':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.10':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
-   assert.equal(await page.innerText('#version'),'V18.9')
+   assert.equal(await page.innerText('#version'),'V18.10')
    assert.ok(await page.isVisible('#version'))
    return page
  }
@@ -808,6 +808,10 @@ try{
    await page.screenshot({path:'ar-clean.png'})
    await page.click('#settings')
    await checkMenu(true)
+   assert.equal(await page.getAttribute('#wide','aria-pressed'),'true')
+   assert.equal(await page.getAttribute('#arms','aria-pressed'),'false')
+   assert.ok(await page.isDisabled('#hands'))
+   await page.click('#arms')
    // Capturing a WebGL screenshot can stall a software renderer long
    // enough to restart hand confirmation. Check consecutive video frames.
    const waitForBothHands=async()=>{

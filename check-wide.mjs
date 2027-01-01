@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {widenCamera} from './wide.mjs'
-import {frontInputs,requestUltraFormat,requestRearPortrait} from './portrait.mjs'
+import {frontInputs,requestUltraFormat,requestFrontPortrait,requestRearPortrait} from './portrait.mjs'
 import {openRear,rearInputs,rearZoomState,setRearZoom} from './rear.mjs'
 
 const zoom={min:.5,max:3}
@@ -110,6 +110,24 @@ test('identify front cameras by name, independent of order and rear ultra-wide l
 })
 
 const immediate={settled:async()=>{}}
+test('normal front upgrades 720p to portrait HD and uses 1× instead of minimum zoom',async()=>{
+  const video={videoWidth:720,videoHeight:1280}
+  const track=camera({zoom},request=>{
+    if(request.advanced)return {zoom:request.advanced[0].zoom}
+    Object.assign(video,{videoWidth:request.height.exact,videoHeight:request.width.exact})
+  })
+  await requestFrontPortrait(track,video,()=>true,immediate.settled)
+  assert.deepEqual(video,{videoWidth:1080,videoHeight:1920})
+  assert.equal(track.getSettings().zoom,1)
+})
+
+test('normal front keeps working 720p when HD is rejected and leaves 1× alone',async()=>{
+  const video={videoWidth:720,videoHeight:1280}
+  const track=camera({zoom},()=>{throw new DOMException('Unsupported','OverconstrainedError')},{...front,zoom:1})
+  await requestFrontPortrait(track,video,()=>true,immediate.settled)
+  assert.deepEqual(track.calls.map(r=>[r.width.exact,r.height.exact]),[[1920,1080],[1080,1920]])
+  assert.deepEqual(video,{videoWidth:720,videoHeight:1280})
+})
 test('rear capture trusts delivered frames, negotiates 720p and leaves 2× untouched',async()=>{
   const video={videoWidth:1280,videoHeight:960}
   const rear=camera({zoom},options=>{

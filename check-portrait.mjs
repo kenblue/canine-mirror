@@ -36,13 +36,16 @@ try{
       if(t.active())t.overlap=true
       const id=video.deviceId?.exact
       const rear=(video.facingMode?.exact??video.facingMode)==='environment'
-      const device=id?devices.find(d=>d.deviceId===id):devices[rear?1:0]
+      const device=id?devices.find(d=>d.deviceId===id):devices[rear?1:6]
       if(!device||t.mode==='unavailable'&&device===devices[0]){
         t.failed++
         throw new DOMException('Lens not available','NotFoundError')
       }
       const {label,deviceId}=device
       const ultra=device===devices[0]
+      const normal=device===devices[6]
+      let zoom=normal&&id?2:1
+      if(normal&&id)t.normalRequest=[video.width.ideal,video.height.ideal]
       t.opened.push({label,exact:id})
       const source=document.createElement('canvas'),ctx=source.getContext('2d')
       const late=ultra&&t.mode==='late',rotated=ultra&&t.mode==='rotated'
@@ -60,12 +63,16 @@ try{
       Object.defineProperty(track,'label',{value:label})
       // The landscape-only device advertises portrait even while delivering landscape.
       track.getSettings=()=>({deviceId,facingMode:label.startsWith('前')?'user':'environment',
-        width:landscape?960:source.width,height:landscape?1280:source.height,frameRate:30,zoom:1})
+        width:landscape?960:source.width,height:landscape?1280:source.height,frameRate:30,zoom})
       track.getCapabilities=()=>({deviceId,zoom:{min:1,max:10},width:{min:1,max:4032},height:{min:1,max:4032}})
       let constraints=video
       track.getConstraints=()=>structuredClone(constraints)
       track.applyConstraints=async options=>{
         const w=options.width?.exact,h=options.height?.exact
+        if(normal){
+          zoom=options.advanced?.[0]?.zoom??zoom
+          if(w&&h&&t.mode!=='fixed'){source.width=h;source.height=w}
+        }
         if(ultra&&w&&h){
           t.sizes.push([w,h])
           // Safari reported 1920 × 1080 → 1080 × 1920 and unchanged square formats.
@@ -105,8 +112,8 @@ try{
     },[wide,square])
     assert.equal(await page.evaluate(()=>window.lensTest.opened.at(-1).exact),wide?'lens-0':'lens-6')
   }
-  const checkFull=async(w,h)=>{
-    await checkLens(true,w===h)
+  const checkFull=async(w,h,wide=true)=>{
+    await checkLens(wide,w===h)
     await page.waitForFunction(([w,h])=>{
       const video=document.querySelector('video'),bg=document.querySelector('#background')
       if(!document.querySelector(w===h?'main.square':'main.wide')||video.videoWidth!==w||video.videoHeight!==h)return false
@@ -115,6 +122,7 @@ try{
     },[w,h])
     const info=page.locator('#lensInfo')
     assert.ok(await info.isVisible())
+    assert.ok((await info.innerText()).includes((wide?'前置超广角':'前置相机')+' · 1×'))
     assert.match(await info.innerText(),new RegExp(w+'[^0-9]+'+h))
     const rect=await page.locator('#viewfinder').boundingBox()
     assert.ok(Math.abs(rect.width-rect.height*w/h)<1)
@@ -125,9 +133,14 @@ try{
   await page.goto(origin)
   await page.click('#start',{timeout:120000})
   await page.click('#settings',{timeout:120000})
-  await checkLens(false)
-  await click('wide')
   await checkFull(1080,1920)
+  assert.equal(await page.getAttribute('#arms','aria-pressed'),'false')
+  assert.equal(await page.getAttribute('#hands','aria-pressed'),'false')
+  assert.ok(await page.isDisabled('#hands'))
+  await click('arms')
+  assert.equal(await page.getAttribute('#hands','aria-pressed'),'true')
+  assert.ok(await page.isEnabled('#hands'))
+  await click('arms')
   await page.screenshot({path:'portrait-ultra.png'})
   assert.deepEqual(await page.evaluate(()=>window.lensTest.sizes),[[1920,1080]])
   await click('settings')
@@ -144,7 +157,18 @@ try{
   await checkFull(1080,1920)
   assert.deepEqual(await page.evaluate(()=>window.lensTest.sizes.slice(-2)),[[1280,1280],[1920,1080]])
   await click('wide')
-  await checkLens(false)
+  await checkFull(1080,1920,false)
+  assert.deepEqual(await page.evaluate(()=>window.lensTest.normalRequest),[1080,1920])
+  await click('square')
+  await checkLens(false,true)
+  await click('square')
+  await checkFull(1080,1920,false)
+  await click('flip')
+  await page.waitForSelector('main.rear #flip:enabled')
+  await page.evaluate(()=>window.lensTest.mode='fixed')
+  await click('flip')
+  await checkFull(960,1280,false)
+  assert.equal(await page.getAttribute('#arms','aria-pressed'),'false')
   await page.evaluate(()=>window.lensTest.mode='portrait')
   await click('wide')
   await checkFull(960,1280)
