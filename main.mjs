@@ -1,4 +1,4 @@
-import {createRig,downloadModel} from './rig.mjs?v=20'
+import {createRig,downloadModel} from './rig.mjs?v=21'
 import {widenCamera} from './wide.mjs?v=1'
 import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestFrontPortrait,requestRearPortrait} from './portrait.mjs?v=5'
 import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'
@@ -41,6 +41,7 @@ let videoCallback=false
 let facing='user',noticeTimer
 let activeFrame='cover',restoreCamera
 let lenses,usingUltra=false,portraitTimer,retried=false,rearHeight=0
+let cameraProfile={}
 const wideSelected=()=>wide.getAttribute('aria-pressed')==='true'
 const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
 let trackArms=arms.getAttribute('aria-pressed')==='true',trackHands=true
@@ -48,6 +49,12 @@ let trackArms=arms.getAttribute('aria-pressed')==='true',trackHands=true
 function resize(){
   revision++
   const w=video.videoWidth,h=video.videoHeight
+  if(live&&stream){
+    const track=stream.getVideoTracks()[0]
+    const rear=facing==='environment'
+    const wide=rear?/超广角相机|ultra[ -]?wide camera/i.test(track.label):usingUltra||frontKind(track.label)==='ultra'
+    cameraProfile={wide,rear,zoom:track.getSettings().zoom}
+  }
   if(live&&facing==='environment'&&w&&h){
     // Keep camera pixels separate from the tracker and the multisampled
     // WebGL preview. Crop to the viewport only in the opt-in fill mode.
@@ -802,7 +809,7 @@ function drawPoints([x,y,w,h],result,pose,hands,rendered){
 function renderFrame(result,ratio,crop,box,now,clip){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
-  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip)
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip,cameraProfile)
   if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
   get('photo').disabled=!rendered
   drawBackground(box,result,clip)

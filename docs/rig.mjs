@@ -11,6 +11,43 @@ const cameraPoint=p=>V(p.x,-p.y,-p.z)
 const aim=(a,b)=>Q().setFromUnitVectors(a.clone().normalize(),b.clone().normalize())
 const zAxis=V(0,0,1)
 
+// A zoom setting is relative to its physical/virtual camera. The long-edge
+// focal ratios are initial estimates, not device-specific calibration.
+function videoFocal(profile,ratio,crop,screen,world){
+  const {wide,rear,zoom}=profile
+  const base=wide ? .65 : rear ? .82 : .89
+  const prior=base*clamp(Number.isFinite(zoom)?zoom:1,.5,10)*crop*Math.max(1,ratio)
+  // For image point u and metric landmark (X,Z), u*(D-Z)=f*X+t.
+  // Subtract pairs to eliminate translation, then fit f and D. Avoid
+  // guessing focal length from an almost flat pose or a bad depth map.
+  const rows=[]
+  for(const i of [11,12,23,24,25,26,27,28]){
+    const u=screen(i),v=world(i)
+    if(u&&v)rows.push({u,v})
+  }
+  if(rows.length<4)return prior
+  let xx=0,xu=0,uu=0,xz=0,uz=0,span=0
+  for(let i=0;i<rows.length;i++){
+    const {u,v}=rows[i]
+    for(let j=0;j<i;j++){
+      const {u:p,v:q}=rows[j]
+      span=Math.max(span,Math.abs(v.z-q.z))
+      for(const k of ['x','y']){
+        const x=v[k]-q[k],d=p[k]-u[k],z=p[k]*q.z-u[k]*v.z
+        xx+=x*x;xu+=x*d;uu+=d*d;xz+=x*z;uz+=d*z
+      }
+    }
+  }
+  const det=xx*uu-xu*xu
+  if(span<.12||det<=.008*xx*uu)return prior
+  const f=(uu*xz-xu*uz)/det,D=(xx*uz-xu*xz)/det
+  if(!(f>prior*.66&&f<prior*1.5)||rows.some(({v})=>D-v.z<.25))return prior
+  const residuals=rows.map(({u,v})=>u.clone().setZ(0).multiplyScalar(D-v.z).addScaledVector(v,-f).setZ(0))
+  const mean=residuals.reduce((m,v)=>m.add(v),V()).divideScalar(rows.length)
+  const error=Math.sqrt(residuals.reduce((s,r,i)=>s+r.distanceToSquared(mean)/(D-rows[i].v.z)**2,0)/rows.length)
+  return T.MathUtils.lerp(prior,f,.8*(1-T.MathUtils.smoothstep(error,.005,.027)))
+}
+
 // Work in the plane of the delivered video, with equal units on both axes.
 // Validate the shoulder-to-hip direction against the anatomical shoulder
 // order. A spurious hip above the head must not turn the avatar upside down.
@@ -72,6 +109,8 @@ function stabilizeTorso(state,measurement,now){
   const follow=center?gain(rotation,.045,.16):fade
   state.lean.slerp(lean,follow)
   state.chest.slerp(chest,follow)
+  state.perspective=T.MathUtils.lerp(state.perspective,measurement.perspective,follow)
+  state.lens=T.MathUtils.lerp(state.lens,measurement.lens,1-Math.exp(-dt/300))
   const hipTurn=state.pelvis.angleTo(pelvis)
   if(center&&hipTurn>.32&&(!state.hipPending||state.hipPending.angleTo(pelvis)>hipTurn*.75)){
     state.hipPending=pelvis
@@ -93,17 +132,31 @@ function basis(up,right){
   const y=up.clone().normalize(),z=right.clone().cross(y).normalize()
   return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(y.clone().cross(z),y,z))
 }
-function faceRotation(face,points,point,across){
+function faceRotation(face,points,point,across,center,inverseFocal){
   const matrix=face.facialTransformationMatrixes?.[0]?.data
   if(matrix?.length===16)return Q().setFromRotationMatrix(new T.Matrix4().extractRotation(new T.Matrix4().fromArray(matrix)))
   // Holistic gives a face mesh without a pose matrix. Use two independent
   // horizontal baselines and the nearly vertical chin-to-forehead axis.
-  const eyes=delta(point(points[33]),point(points[263]))
-  const right=across.clone().normalize().add(eyes.normalize())
+  // Remove the change of apparent slope away from the optical centre.
+  const axis=v=>v.addScaledVector(center,-v.z*inverseFocal)
+  const eyes=axis(delta(point(points[33]),point(points[263])))
+  const right=axis(across.clone()).normalize().add(eyes.normalize())
   if(!finite(points[152])||!finite(points[10]))return Q()
-  const up=delta(point(points[152]),point(points[10]))
+  const up=axis(delta(point(points[152]),point(points[10])))
   if(up.lengthSq()<1e-8||right.clone().cross(up).lengthSq()<1e-8)return Q()
-  return basis(up,right)
+  const rotation=basis(up,right)
+  // A dense face crop describes apparent rotation relative to its local
+  // viewing direction. Account for this ray when the face is high in frame.
+  const nose=points[1]
+  if(inverseFocal&&metric(nose)){
+    const tip=point(nose)
+    const bridge=middle(point(points[33]),point(points[263]))
+    const confidence=T.MathUtils.smoothstep((tip.z-bridge.z)/Math.max(.001,across.length()),.1,.24)
+    const towardLens=V(-center.x*inverseFocal,-center.y*inverseFocal,1).normalize()
+    const correction=aim(zAxis,towardLens)
+    rotation.premultiply(Q().slerp(correction,confidence*Math.min(.74,.28/Math.max(.001,Q().angleTo(correction)))))
+  }
+  return rotation
 }
 // Keep V15 framing at the shoulders and fade into full perspective by
 // the elbows. Use the FBX bind positions so the blend follows the skin.
@@ -134,16 +187,17 @@ function bindArmProjection(geometry,bones,rest){
 function configureMaterial(material,armView,mask,matcap){
   material.customProgramCacheKey=()=>mask?'canine-gold':'canine-base'
   material.onBeforeCompile=shader=>{
-    // The camera spans one viewfinder height at the shoulder plane.
-    // Cancel perspective magnification on the body only, keeping a common
-    // depth buffer for the entire avatar, including paws crossing the face.
+    // The shoulder plane stays at unit magnification. Blend inverse
+    // depth so each body joint stays on its own projection ray. At full
+    // perspective the body and tracked paws use the same pinhole camera.
     shader.uniforms.armView={value:armView}
-    shader.vertexShader='attribute vec2 armProjection;\nuniform vec2 armView;\n'+
+    shader.vertexShader='attribute vec2 armProjection;\nuniform vec3 armView;\n'+
       shader.vertexShader.replace('#include <project_vertex>',`
         #include <project_vertex>
         if (!isOrthographic) {
           float bodyFactor = 2.0 * gl_Position.w / projectionMatrix[1][1];
-          gl_Position.xy *= mix(bodyFactor, 1.0, dot(armProjection, armView));
+          float inverseScale = max(0.32, mix(1.0, bodyFactor, armView.z));
+          gl_Position.xy *= mix(bodyFactor / inverseScale, 1.0, dot(armProjection, armView.xy));
         }
       `)
     if(!mask)return
@@ -430,7 +484,8 @@ export async function createRig(canvas,progress=()=>{}){
   scene.add(light,rim,new T.HemisphereLight(0xfffaff,0xe0d7ff,1.65))
   const compressed=await downloadModel('canine.bin?v=7',24950146,n=>progress('模型加载中',n))
   const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  const armView=new T.Vector2()
+  // x/y are the tracked left/right arms. z is shared by the remaining mesh.
+  const armView=new T.Vector3()
   const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress,armView)
   function render(clip,view=camera){
     for(const elbow of elbows)elbow.update()
@@ -489,8 +544,9 @@ export async function createRig(canvas,progress=()=>{}){
   }
   function projectPoint(position,perspective=1){
     const p=position.clone().project(camera)
-    return {x:.5+T.MathUtils.lerp(position.x/aspect,p.x/2,perspective),
-      y:.5-T.MathUtils.lerp(position.y,p.y/2,perspective)}
+    const depth=Math.max(.32,1+armView.z*((camera.position.z-position.z)/focal-1))
+    return {x:.5+T.MathUtils.lerp(position.x/(aspect*depth),p.x/2,perspective),
+      y:.5-T.MathUtils.lerp(position.y/depth,p.y/2,perspective)}
   }
   function rotate(name,target,rate=.6){
     const b=bones[name]
@@ -777,6 +833,21 @@ export async function createRig(canvas,progress=()=>{}){
     }
     return result
   }
+  // Project a joint onto its image ray, constraining it to the sphere
+  // around its parent. The 3D measurement disambiguates near/far solutions.
+  // At grazing incidence soften the choice to avoid snapping across the ray.
+  function legOnRay(base,target,length,prior){
+    const f=focal/armView.z
+    const lens=V(0,0,camera.position.z-focal+f)
+    const ray=V(target.x,target.y,-f).normalize()
+    const near=delta(base,lens).projectOnPlane(ray).divideScalar(scale)
+    const chord=Math.sqrt(Math.max(0,length*length-near.lengthSq()))
+    const guide=prior.clone().normalize()
+    const side=clamp(guide.dot(ray)/.24,-1,1)
+    const v=near.addScaledVector(ray,side*chord)
+    if(v.lengthSq()<1e-9)return guide.multiplyScalar(length)
+    return v.normalize().lerp(guide,.035).setLength(length)
+  }
   function trackLeg(side,hipIndex,screen,world,body,tilt){
     const thigh=side==='L'?'Left leg':'Right leg'
     const shin='shin.'+side,foot='foot.'+side
@@ -822,6 +893,18 @@ export async function createRig(canvas,progress=()=>{}){
       upper=axis.clone().multiplyScalar(along).addScaledVector(bend.normalize(),Math.sqrt(Math.max(0,a*a-along*along)))
       lower=axis.clone().multiplyScalar(length).sub(upper)
     }
+    if(armView.z>.001){
+      const start=bones[thigh].getWorldPosition(V())
+      const thighGuide=hip3&&knee3?delta(hip3,knee3):upper
+      const shinGuide=knee3&&ankle3?delta(knee3,ankle3):lower
+      const bent=legOnRay(start,knee,a,thighGuide)
+      upper.lerp(bent,armView.z).setLength(a)
+      if(ankle){
+        const origin=start.addScaledVector(upper,scale)
+        const calf=legOnRay(origin,ankle,b,shinGuide)
+        lower.lerp(calf,armView.z).setLength(b)
+      }
+    }
     const swing=aim(top.applyQuaternion(body),upper).multiply(body)
     rotate(thigh,swing,.56)
     rotate(shin,aim(bottom.applyQuaternion(swing),lower).multiply(swing),.56)
@@ -864,7 +947,7 @@ export async function createRig(canvas,progress=()=>{}){
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     render(null,previewCamera)
   }
-  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null){
+  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null,profile={}){
     const landmarks=face?.faceLandmarks?.[0]
     const hasFace=[33,263,234,454].every(i=>finite(landmarks?.[i]))
     const visible=i=>finite(pose?.[i])&&(pose[i].visibility??1)>.4
@@ -944,6 +1027,17 @@ export async function createRig(canvas,progress=()=>{}){
       yaw=clamp(deadZone(yaw,.045),-1.3,1.3)
       roll=clamp(deadZone(roll,.025),-.42,.42)
     }
+    // Seated thighs may extend toward the lens even with a vertical chest.
+    // Require both legs so a single lifted knee cannot reframe the torso.
+    const forward=i=>{
+      const a=world(i),b=world(i+2)
+      if(!a||!b||!screen(i+2))return 0
+      const leg=delta(a,b)
+      return leg.length()>.18&&leg.length()<.65?leg.normalize().z:0
+    }
+    const seated=hips?T.MathUtils.smoothstep(Math.min(forward(23),forward(24)),.48,.87):0
+    const perspective=valid?Math.max(seated,T.MathUtils.smoothstep(Math.abs(pitch),.13,.52)):0
+    const lens=videoFocal(profile,ratio,crop,screen,world)
     const faceScale=clamp(width/.16/(hasFace?1:Math.max(.4,Math.cos(yaw))),.2,4)
     let targetScale=faceScale
     if(valid){
@@ -957,6 +1051,7 @@ export async function createRig(canvas,progress=()=>{}){
       targetScale=clamp(size,faceScale*.82,faceScale*1.25)
     }
     const localEyes=local(eyes),localHips=hips&&local(hips)
+    const upperSize=targetScale
     const ankles=[screen(27),screen(28)].filter(Boolean)
     const fullBody=hips&&ankles.length&&localEyes.y-localHips.y>.08*targetScale
     if(fullBody){
@@ -973,6 +1068,8 @@ export async function createRig(canvas,progress=()=>{}){
       const recline=T.MathUtils.smoothstep(lean.angleTo(Q()),.2,.76)
       targetScale=T.MathUtils.lerp(targetScale,clamp(fit,targetScale*.82,targetScale*1.2),.65*recline)
     }
+    // Eye-to-ankle height is not a stature measurement for a seated person.
+    if(!lockFront)targetScale=T.MathUtils.lerp(targetScale,upperSize,perspective)
     const hipAxis=visible(23)&&visible(24)&&hipL&&hipR?local(delta(hipR,hipL)):null
     const hipYaw=hipAxis&&hipAxis.x>0&&hipAxis.length()>.08?Math.atan2(-hipAxis.z,hipAxis.x):yaw
     // Only the remaining waist bend is shared between the chest and hips.
@@ -981,12 +1078,16 @@ export async function createRig(canvas,progress=()=>{}){
     const pelvisYaw=clamp(yaw+clamp(hipYaw-yaw,-.85,.85),-1.25,1.25)
     const frameTime=torso?clamp(now-torso.time,8,110):40
     torso=stabilizeTorso(torso,{
-      lean:valid?lean:Q(),
+      lean:valid?lean:Q(),perspective,lens,
       chest:Q().setFromEuler(new T.Euler(pitch,yaw,roll,'ZXY')),
       pelvis:Q().setFromEuler(new T.Euler(pitch*.78,pelvisYaw,waist,'ZXY')),
       center:valid?center:null,hips:valid?hips:null,size:targetScale
     },now)
     scale=torso.size
+    armView.z=lockFront?0:torso.perspective
+    const lensLength=size=>T.MathUtils.lerp(Math.max(crop*Math.max(1,ratio),size),
+      Math.max(torso.lens,.86*size),armView.z)
+    focal=lensLength(scale)
     root.scale.setScalar(scale)
     const tilt=lockFront?Q():torso.lean
     const body=lockFront?Q():tilt.clone().multiply(torso.chest)
@@ -994,9 +1095,12 @@ export async function createRig(canvas,progress=()=>{}){
     rotate('Hips',pelvis,1)
     rotate('Spine',pelvis.clone().slerp(body,.46),1)
     rotate('Chest',body,1)
-    const rotation=hasFace?faceRotation(face,landmarks,point,across).premultiply(tilt.clone().invert()):Q()
+    const rotation=hasFace?faceRotation(face,landmarks,point,across,eyes,armView.z/focal).premultiply(tilt.clone().invert()):Q()
     const angles=new T.Euler().setFromQuaternion(rotation,'YXZ')
-    angles.x=clamp(angles.x,-.56,.55)
+    // The camera can be well below the chin. Limit the bend relative to
+    // the chest instead of forcing a tilted person back toward the horizon.
+    const chestPitch=lockFront?0:new T.Euler().setFromQuaternion(torso.chest,'ZXY').x
+    angles.x=clamp(angles.x,Math.max(-1.32,chestPitch-.98),Math.min(1.22,chestPitch+.98))
     angles.y=clamp(angles.y,-1.1,1.1)
     angles.z=clamp(angles.z,-1.14,1.14)
     const head=hasFace?tilt.clone().multiply(Q().setFromEuler(angles)):body
@@ -1017,17 +1121,40 @@ export async function createRig(canvas,progress=()=>{}){
     rotate('Head',head,clamp(.32+head.angleTo(bones.Head.getWorldQuaternion(Q()))*1.6,.32,.85))
     // Anchor the shoulder pair together. Turning the head should not
     // drag the entire torso across the frame.
-    const anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
-    const shoulderCenter=middle(bones['upper_arm.L'].getWorldPosition(V()),bones['upper_arm.R'].getWorldPosition(V()))
-    // Estimate focal length in viewfinder heights from the uncropped video.
-    // Keep the lens outside the reach of the paws in extreme closeups.
-    focal=Math.max(crop*Math.max(1,ratio),scale)
+    let anchor=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
+    let shoulderCenter=middle(bones['upper_arm.L'].getWorldPosition(V()),bones['upper_arm.R'].getWorldPosition(V()))
+    let hipCenter=bones.Hips.getWorldPosition(V())
+    if(armView.z>0&&torso.center){
+      // Fit one uniform scale to the projected shoulder-to-eye and
+      // shoulder-to-hip spans. For a relative joint r at screen point u,
+      // u - shoulder = scale * (r.xy + u * r.z / effectiveFocal).
+      let dot=.045*scale,norm=.045
+      const addSpan=(bone,target)=>{
+        const r=delta(shoulderCenter,bone).divideScalar(scale)
+        r.addScaledVector(target,r.z*armView.z/focal).setZ(0)
+        dot+=r.dot(delta(torso.center,target))
+        norm+=r.lengthSq()
+      }
+      if(hasFace)addSpan(anchor,eyes)
+      if(torso.hips)addSpan(hipCenter,torso.hips)
+      const fit=clamp(dot/norm,scale*.75,scale*1.28)
+      const correction=T.MathUtils.lerp(1,fit/scale,armView.z*torso.weight)
+      torso.correction=T.MathUtils.lerp(torso.correction??correction,correction,1-Math.exp(-frameTime/92))
+      scale*=torso.correction
+      root.scale.setScalar(scale)
+      focal=lensLength(scale)
+      const rescale=v=>v.sub(root.position).multiplyScalar(torso.correction).add(root.position)
+      rescale(anchor);rescale(shoulderCenter);rescale(hipCenter)
+    }else torso.correction=1
     camera.position.z=focal+shoulderCenter.z
     camera.fov=T.MathUtils.radToDeg(2*Math.atan(.5/focal))
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
-    const offset=delta(anchor,eyes)
-    if(torso.hips&&!lockFront)offset.lerp(delta(bones.Hips.getWorldPosition(V()),torso.hips),fullBody ? .28 : .18)
+    // Invert the same projection as the shader before translating the rig.
+    const shift=(joint,target)=>target.clone().multiplyScalar(
+      Math.max(.32,1+(shoulderCenter.z-joint.z)*armView.z/focal)).sub(joint)
+    const offset=shift(anchor,eyes)
+    if(torso.hips&&!lockFront)offset.lerp(shift(hipCenter,torso.hips),fullBody ? .28 : .18)
     if(torso.center){
       offset.lerp(delta(shoulderCenter,torso.center),torso.weight*(.78-.22*recline))
     }
