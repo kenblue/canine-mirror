@@ -57,7 +57,7 @@
 <div id="expressions" hidden></div>
 <section id="intro"><h1>变身时刻</h1><p>让全身入镜，试试挥爪、抬腿和转身</p><button id="start" disabled>开启前置摄像头</button><small>画面仅在本机处理</small></section>
 <footer hidden>
-<button id="record" aria-label="开始录像" title="开始录像（无声）" aria-pressed="false" hidden disabled></button>
+<button id="record" aria-label="开始录像" title="开始录像（含麦克风）" aria-pressed="false" hidden disabled></button>
 <button id="photo" aria-label="拍照"></button>
 <button id="settings" aria-label="相机设置" aria-expanded="false" aria-controls="status flip points arms hands square wide rearZoom rearFull lockFront owner diagnostics poseQuality mode">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
@@ -72,7 +72,7 @@
     <h2 id="clipTitle">录像预览</h2>
     <button id="clipClose">完成</button>
   </div>
-  <video id="clipPreview" controls playsinline muted></video>
+  <video id="clipPreview" controls playsinline></video>
   <p id="clipInfo" role="status"></p>
   <div class="clip-actions">
     <button id="clipShare" hidden>保存或分享</button>
@@ -80,5 +80,5 @@
   </div>
   <small>录像仅在本机生成，请在关闭前保存。</small>
 </dialog>
-<script type="module" src="main.mjs?v=18.15"></script>
+<script type="module" src="main.mjs?v=18.16"></script>
 </body></html>

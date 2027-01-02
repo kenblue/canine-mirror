@@ -5,7 +5,7 @@ import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
-import {createRecording,recordingSize} from './recording.mjs?v=2'
+import {createRecording,recordingSize} from './recording.mjs?v=3'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
@@ -101,7 +101,7 @@ function resize(){
   }else rig?.preview()
 }
 function resizeFront(w,h){
-  recordingFront=live&&facing==='user'&&recording.busy&&w>0&&h>0
+  recordingFront=live&&facing==='user'&&recording.capturing&&w>0&&h>0
   if(activeFrame==='wide'&&w&&h){
     // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
     stage.style.setProperty('--source-ratio',String(w/h))
@@ -933,7 +933,7 @@ async function tick(){
     if(!tracker)return
     // Change the front buffers only at a frame boundary. This avoids a
     // transparent flash and keeps in-flight owner checks and masks aligned.
-    if(facing==='user'&&recordingFront!==recording.busy)resizeFront(video.videoWidth,video.videoHeight)
+    if(facing==='user'&&recordingFront!==recording.capturing)resizeFront(video.videoWidth,video.videoHeight)
     const now=performance.now()
     input.drawImage(video,0,0,frame.width,frame.height)
     const full=activeFrame==='wide'

@@ -1,4 +1,4 @@
-// node check-recording.mjs [--pages]. Only the camera is simulated.
+// node check-recording.mjs [--pages]. Simulated camera, microphone and share sheet.
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
@@ -42,7 +42,7 @@ try{
       const ctx=input.getContext('2d')
       const scale=input.width/img.width
       ctx.setTransform(scale,0,0,scale,0,(input.height-scale*img.height)/2)
-      const test=window.recordTest={opens:0,frames:0,lost:0,color:'red',outputs:[]}
+      const test=window.recordTest={opens:0,frames:0,lost:0,color:'red',outputs:[],micCalls:[],mics:[]}
       // Simulate cancelling the native share sheet. Nothing leaves the test.
       navigator.canShare=({files})=>files.length===1&&files[0] instanceof File
       navigator.share=async({files})=>{
@@ -51,7 +51,27 @@ try{
       }
       navigator.mediaDevices.enumerateDevices=async()=>[]
       navigator.mediaDevices.getUserMedia=async({video,audio})=>{
-        if(test.camera?.active||!video||audio)throw Error('Unexpected camera or microphone request')
+        if(audio){
+          test.micCalls.push({video,audio})
+          if(test.denyMic)throw new DOMException('Microphone denied','NotAllowedError')
+          if(test.holdMic)await new Promise(resolve=>{test.grant=resolve})
+          // Feed a quiet tone only to the recorder, never to the speakers.
+          if(!test.audio){
+            test.audio=new AudioContext()
+            test.tone=test.audio.createOscillator()
+            test.gain=test.audio.createGain()
+            test.gain.gain.value=.25
+            test.tone.connect(test.gain)
+            test.tone.start()
+          }
+          await test.audio.resume()
+          const dest=test.audio.createMediaStreamDestination()
+          test.gain.disconnect()
+          test.gain.connect(dest)
+          test.mics.push(dest.stream.getAudioTracks()[0])
+          return dest.stream
+        }
+        if(test.camera?.active||!video)throw Error('Unexpected camera request')
         const facingMode=video.facingMode?.exact??video.facingMode
         test.opens++
         const stream=test.camera=input.captureStream(15)
@@ -94,6 +114,16 @@ try{
     },fixture)
     await page.click('#start')
     await page.waitForFunction(()=>window.recordTest.frames>=3&&!document.querySelector('#photo').disabled)
+    await microphones(0)
+  }
+  async function microphones(requests,live=false){
+    const {calls,states}=await page.evaluate(()=>({
+      calls:window.recordTest.micCalls,states:window.recordTest.mics.map(t=>t.readyState)
+    }))
+    assert.deepEqual(calls,Array(requests).fill({audio:true,video:false}),'Request only a microphone, once per take')
+    assert.equal(states.filter(s=>s==='live').length,live?1:0,'Unexpected live microphone')
+    if(live)assert.equal(states.at(-1),'live')
+    if(requests===1)assert.equal(states.length,1,'Encoder error must release a granted microphone')
   }
   const active=async()=>assert.ok(await page.evaluate(()=>{
     const {camera,outputs,opens}=window.recordTest
@@ -121,7 +151,7 @@ try{
   }
   await start()
   console.log('Testing',await page.textContent('#version'))
-  assert.equal(await page.textContent('#version'),'V18.15')
+  assert.equal(await page.textContent('#version'),'V18.16')
   await page.waitForSelector('#record:enabled')
   await layers('portrait',false)
   assert.ok(await page.isVisible('#photo'))
@@ -137,9 +167,26 @@ try{
   assert.equal(await page.getAttribute('#record','aria-pressed'),'false')
   await page.waitForSelector('#record:enabled')
   await active()
-  for(const mode of ['portrait','square','rear','studio']){
+  let requests=1
+  await microphones(requests)
+  // Late microphone permissions must never start a cancelled recording.
+  await page.evaluate(()=>{window.recordTest.holdMic=true})
+  await page.tap('#record')
+  await page.waitForSelector('#record[aria-busy=true]')
+  await page.tap('#record')
+  await page.evaluate(()=>{
+    window.recordTest.holdMic=false
+    window.recordTest.grant()
+  })
+  await page.waitForFunction(()=>window.recordTest.mics.length===2)
+  await microphones(++requests)
+  assert.ok(await page.isHidden('#recordTime'))
+  assert.ok(await page.isEnabled('#settings'))
+  await active()
+  for(const [mode,silent=false] of [['portrait'],['square'],['square',true],['rear'],['studio']]){
     const square=mode==='square',rear=mode==='rear'||mode==='studio'
-    if(square){
+    await page.evaluate(denied=>{window.recordTest.denyMic=denied},silent)
+    if(square&&!silent){
       await page.tap('#settings')
       await page.tap('#square')
       await page.tap('#settings')
@@ -182,13 +229,16 @@ try{
       return avatar.width/avatar.height
     })
     assert.equal(aspect===1,square)
+    await microphones(requests)
     await page.tap('#record')
     await page.waitForSelector('#record[aria-pressed=true]')
+    await microphones(++requests,!silent)
     await page.mouse.dblclick(190,450)
     assert.ok(await page.isVisible('#record'))
     assert.ok(await page.isDisabled('#settings')||await page.isHidden('#settings'))
     await page.waitForSelector('#recordTime:visible')
-    assert.ok(await page.isHidden('#notice'))
+    if(!silent)assert.ok(await page.isHidden('#notice'))
+    assert.match(await page.textContent('#recordTime'),silent?/无声/:/有声/)
     await page.waitForFunction(()=>/[1-9]/.test(document.querySelector('#recordTime').textContent))
     await layers(mode,true)
     if(screenshots)await page.screenshot({path:'record-live-'+mode+'.png'})
@@ -202,7 +252,10 @@ try{
     if(mode==='studio')await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
     else await page.tap('#record')
     await page.waitForSelector('#clipDialog:visible')
+    await microphones(requests)
     await page.waitForFunction(()=>document.querySelector('#clipPreview').readyState>=2)
+    assert.match(await page.textContent('#clipInfo'),silent?/无声/:/有声/)
+    if(!silent)assert.equal(await page.locator('#clipPreview').evaluate(video=>video.muted),false)
     if(screenshots)await page.screenshot({path:'record-preview-'+mode+'.png'})
     await page.tap('#clipShare')
     assert.ok(await page.isVisible('#clipDialog'))
@@ -212,12 +265,25 @@ try{
     assert.equal(await page.evaluate(()=>window.recordTest.shared),bytes.length)
     assert.ok(bytes.length>1024)
     const result=await page.evaluate(async({rear,mode})=>{
-      const {avatar,bg,pixels,buttons}=window.recordTest
+      const {avatar,bg,pixels,buttons,audio}=window.recordTest
       const url=document.querySelector('#clipDownload').href
       const file=await (await fetch(url)).blob()
       const video=document.createElement('video')
-      video.muted=video.playsInline=true
+      video.playsInline=true
       video.src=url
+      // Measure the actual decoded soundtrack, including the silent fallback.
+      // Mute downstream of the analyser so the synthetic tone stays inaudible.
+      await audio.resume()
+      const source=audio.createMediaElementSource(video)
+      const analyser=audio.createAnalyser(),mute=audio.createGain()
+      mute.gain.value=0
+      source.connect(analyser).connect(mute).connect(audio.destination)
+      const samples=new Float32Array(analyser.fftSize)
+      let peak=0
+      const monitor=setInterval(()=>{
+        analyser.getFloatTimeDomainData(samples)
+        for(const value of samples)peak=Math.max(peak,Math.abs(value))
+      },25)
       const markers=new Set()
       let frames=0,err=0,contrast=0,corner
       const buttonErrors=[]
@@ -262,11 +328,16 @@ try{
         video.onended=()=>{clearTimeout(timer);resolve()}
         video.play().catch(reject)
       })
-      return {type:file.type,bytes:file.size,width:video.videoWidth,height:video.videoHeight,frames,buttonErrors,corner,
+      clearInterval(monitor)
+      source.disconnect()
+      analyser.disconnect()
+      mute.disconnect()
+      return {type:file.type,bytes:file.size,width:video.videoWidth,height:video.videoHeight,frames,buttonErrors,corner,peak,
         seconds:video.currentTime,markers:[...markers],avatarError:err/contrast}
     },{rear,mode})
-    console.log(mode,result)
+    console.log(mode,silent?'microphone denied':'microphone allowed',result)
     assert.equal(result.bytes,bytes.length)
+    assert.ok(silent?result.peak<.001:result.peak>.04,'Unexpected decoded audio level '+result.peak)
     assert.ok(result.frames>=2&&result.seconds>.5)
     if(mode==='studio'){
       assert.deepEqual(result.markers,[])
@@ -291,12 +362,15 @@ try{
   }
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
   await page.waitForFunction(()=>!window.recordTest.camera.active)
+  await microphones(requests)
+  await page.evaluate(()=>window.recordTest.audio.close())
   await page.addInitScript(()=>{window.MediaRecorder=undefined})
   await start()
   assert.ok(await page.isHidden('#record'))
   const [photo]=await Promise.all([page.waitForEvent('download'),page.tap('#photo')])
   assert.match(photo.suggestedFilename(),/\.png$/)
   await active()
+  await microphones(0)
   assert.deepEqual(errors,[])
-  console.log('Recording, recovery, playback, camera continuity and photo fallback passed')
+  console.log('Recording, decoded audio, mic denial and release, playback, camera continuity and photo fallback passed')
 }finally{await browser.close();server?.close()}
