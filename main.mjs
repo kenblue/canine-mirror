@@ -5,10 +5,11 @@ import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
+import {createRecording} from './recording.mjs?v=1'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
-const video=document.querySelector('video'),controls=document.querySelector('footer')
+const video=document.querySelector('#viewfinder video'),controls=document.querySelector('footer')
 const stage=document.querySelector('main'),flip=get('flip'),notice=get('notice')
 const arms=get('arms'),handSwitch=get('hands')
 const lockFront=get('lockFront')
@@ -45,6 +46,18 @@ let cameraProfile={}
 const wideSelected=()=>wide.getAttribute('aria-pressed')==='true'
 const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
 let trackArms=arms.getAttribute('aria-pressed')==='true',trackHands=true
+const photo=get('photo'),clipDialog=get('clipDialog')
+const recording=createRecording({avatar,background,showNotice,showSettings})
+function captureReady(ready,recordable=ready){
+  photo.disabled=!ready
+  recording.frame(recordable)
+}
+get('record').onclick=()=>{
+  if(recording.busy)return recording.stop()
+  if(!live||photo.disabled||flip.disabled)return
+  notice.hidden=true
+  recording.start({mirror:facing==='user',studio})
+}
 
 function resize(){
   revision++
@@ -134,7 +147,8 @@ for(const button of presets)button.onclick=async()=>{
   clearTimeout(noticeTimer)
   notice.hidden=true
   revision++
-  get('photo').disabled=flip.disabled=wide.disabled=true
+  captureReady(false)
+  flip.disabled=wide.disabled=true
   updateRearControls()
   try{
     const actual=await setRearZoom(track,target,()=>current===session)
@@ -180,7 +194,8 @@ async function changeFrontFormat(squareMode,retry=false){
   clearTimeout(portraitTimer)
   const current=session
   revision++
-  get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
+  captureReady(false)
+  wide.disabled=square.disabled=flip.disabled=true
   try{
     const track=stream.getVideoTracks()[0]
     const alive=()=>current===session&&(!retry||innerWidth<innerHeight)
@@ -208,7 +223,8 @@ async function repairRearFormat(){
   const {zoom}=rearZoomState(track)
   retried=true
   revision++
-  get('photo').disabled=flip.disabled=wide.disabled=true
+  captureReady(false)
+  flip.disabled=wide.disabled=true
   updateRearControls()
   try{
     await requestRearPortrait(track,video,alive)
@@ -343,7 +359,7 @@ stage.addEventListener('pointermove',event=>{
   if(tapStart&&distanceFromTap(event,tapStart)>18)clearTaps()
 })
 stage.addEventListener('click',event=>{
-  if(!live||!tapStart||onControl(event)||event.timeStamp-tapStart.timeStamp>450||
+  if(!live||recording.busy||!tapStart||onControl(event)||event.timeStamp-tapStart.timeStamp>450||
      distanceFromTap(event,tapStart)>18)return clearTaps()
   const tap=tapStart
   tapStart=null
@@ -360,7 +376,7 @@ function resetSubject(){
   filter=createTrackingFilter()
   fillScene=null
   rig.clear()
-  get('photo').disabled=true
+  captureReady(false)
   updateOverlay()
 }
 function prepareOwner(){
@@ -407,7 +423,7 @@ async function toggleFrame(mode){
   const nextWide=mode==='wide'&&!wideSelected()
   const nextSquare=mode==='square'&&!squareSelected()
   revision++
-  get('photo').disabled=true
+  captureReady(false)
   wide.disabled=square.disabled=flip.disabled=true
   clearTimeout(noticeTimer)
   notice.hidden=true
@@ -452,6 +468,7 @@ handSwitch.onclick=()=>{
   handSwitch.setAttribute('aria-pressed',String(trackHands))
 }
 function releaseCamera(){
+  recording.stop()
   clearTaps()
   revision++
   clearTimeout(portraitTimer)
@@ -474,7 +491,8 @@ function releaseCamera(){
   filter=fillScene=null
   clearTimeout(noticeTimer)
   notice.hidden=true
-  get('photo').disabled=wide.disabled=square.disabled=flip.disabled=true
+  captureReady(false)
+  wide.disabled=square.disabled=flip.disabled=true
   ctx.clearRect(0,0,background.width,background.height)
   pen.clearRect(0,0,overlay.width,overlay.height)
   expressions.textContent=''
@@ -610,7 +628,7 @@ function resumeCamera(){
   controls.hidden=false
   wide.disabled=square.disabled=flip.disabled=false
   showSettings(settings.getAttribute('aria-expanded')==='true')
-  get('photo').disabled=true
+  captureReady(false)
   intro.hidden=version.hidden=true
   lastTime=-1
   if(usingUltra&&notice.hidden)showWideStatus()
@@ -669,6 +687,7 @@ flip.onclick=()=>switchCamera(facing==='environment'?'user':'environment')
 window.addEventListener('pagehide',()=>{if(rig&&start.disabled)stop()})
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&rig&&start.disabled)stop()})
 get('mode').onclick=()=>{
+  captureReady(false)
   studio=!studio
   fillScene=null
   ctx.clearRect(0,0,background.width,background.height)
@@ -837,8 +856,8 @@ function renderFrame(result,ratio,crop,box,now,clip){
   const person=source&&{width:source.width,height:source.height,pixels:source.getAsFloat32Array()}
   const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip,cameraProfile,person)
   if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
-  get('photo').disabled=!rendered
   drawBackground(box,result,clip,person,rendered&&rig.contacts)
+  captureReady(rendered,rendered&&(studio||!!person))
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
   const fullBody=[23,24,25,26,27,28].every(i=>pose?.[i]?.visibility>.4&&pose[i].y<=1&&pose[i].y>=0)
   const label=(ownerOnly?'本人 · ':'')+(face?.length?(body?(fullBody?'全身':'脸和双肩'):'请露出双肩'):'请对准面部')+
@@ -849,7 +868,7 @@ function backgroundSource(){
   return ownerOnly?snapshot:video
 }
 function noOwner(box,label){
-  if(!get('photo').disabled)resetSubject()
+  if(!photo.disabled)resetSubject()
   if(!studio)ctx.drawImage(backgroundSource(),...box)
   if(status.textContent!==label)status.textContent=label
 }
@@ -868,7 +887,7 @@ function isolate(zone){
 async function tick(){
   if(!live)return
   request=videoCallback?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick)
-  if(checking||wide.disabled||video.currentTime===lastTime||video.readyState<2||!video.videoWidth||!video.videoHeight)return
+  if(clipDialog.open||checking||wide.disabled||video.currentTime===lastTime||video.readyState<2||!video.videoWidth||!video.videoHeight)return
   lastTime=video.currentTime
   try{
     const ratio=video.videoWidth/video.videoHeight
@@ -887,7 +906,7 @@ async function tick(){
         prepareOwner()
         tracker.close()
         tracker=loading=null
-        get('photo').disabled=true
+        captureReady(false)
         const current=session
         prepareTracker(current).catch(error=>{if(current===session)fail(error)})
       }
@@ -944,7 +963,7 @@ async function tick(){
     })
   }catch(error){fail(error)}
 }
-get('photo').onclick=()=>{
+photo.onclick=()=>{
   const image=document.createElement('canvas')
   const rear=facing==='environment'
   image.width=rear?background.width:avatar.width
