@@ -109,9 +109,9 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.14':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.15':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
-   assert.equal(await page.innerText('#version'),'V18.14')
+   assert.equal(await page.innerText('#version'),'V18.15')
    assert.ok(await page.isVisible('#version'))
    return page
  }

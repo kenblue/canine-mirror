@@ -5,12 +5,19 @@ const fps=30
 const two=n=>String(n).padStart(2,'0')
 const elapsed=ms=>two(Math.floor(ms/60000))+':'+two(Math.floor(ms/1000)%60)
 
+// Use the framed camera resolution, never an upscaled low-resolution source.
+// H.264 needs even dimensions. The square shares the 1080 px short edge.
+export function recordingSize(w,h){
+  const scale=Math.min(1,1920/Math.max(w,h),1080/Math.min(w,h))
+  return [2*Math.floor(w*scale/2),2*Math.floor(h*scale/2)]
+}
+
 function startEncoder(stream){
   // Some browsers advertise formats that cannot start on this device.
-  for(const mimeType of ['video/mp4;codecs=avc1.42E01F','video/mp4','video/webm;codecs=vp8','video/webm','']){
+  for(const mimeType of ['video/mp4;codecs=avc1.42E028','video/mp4','video/webm;codecs=vp8','video/webm','']){
     try{
       if(mimeType&&MediaRecorder.isTypeSupported&&!MediaRecorder.isTypeSupported(mimeType))continue
-      const recorder=new MediaRecorder(stream,mimeType?{mimeType,videoBitsPerSecond:4500000}:{})
+      const recorder=new MediaRecorder(stream,mimeType?{mimeType,videoBitsPerSecond:10000000}:{})
       recorder.start(1000)
       return recorder
     }catch{}
@@ -29,6 +36,9 @@ function previewClip(chunks,mimeType,duration,warning){
   download.download=file.name
   const size=file.size<1048576?Math.ceil(file.size/1024)+' KB':(file.size/1048576).toFixed(1)+' MB'
   info.textContent=warning||elapsed(duration)+' · '+ext.toUpperCase()+' · 无声 · '+size
+  video.onloadedmetadata=()=>{
+    if(!warning)info.textContent=video.videoWidth+' × '+video.videoHeight+' · '+info.textContent
+  }
   video.onerror=()=>{info.textContent='无法在这里预览，可以下载后查看'}
   const data={files:[file]}
   share.hidden=true
@@ -43,7 +53,7 @@ function previewClip(chunks,mimeType,duration,warning){
   get('clipClose').onclick=()=>dialog.close()
   dialog.onclose=()=>{
     video.pause()
-    video.onerror=share.onclick=get('clipClose').onclick=dialog.onclose=null
+    video.onloadedmetadata=video.onerror=share.onclick=get('clipClose').onclick=dialog.onclose=null
     video.removeAttribute('src')
     video.load()
     download.removeAttribute('href')
@@ -69,15 +79,12 @@ export function createRecording({avatar,background,showNotice,showSettings}){
     if(active.recorder.state!=='inactive')active.recorder.stop()
   }
 
-  function start({mirror,studio}){
+  function start({mirror,studio,size}){
     if(!ready||active)return
     const canvas=document.createElement('canvas')
-    const {width:w,height:h}=avatar
-    // Even dimensions for H.264. Limit the pixel budget even on a 4K rear
-    // camera, without changing the resolution of the preview or photos.
-    const scale=Math.min(1,1280/Math.max(w,h),Math.sqrt(1280*720/(w*h)))
-    const width=canvas.width=2*Math.floor(w*scale/2)
-    const height=canvas.height=2*Math.floor(h*scale/2)
+    const [width,height]=size
+    canvas.width=width
+    canvas.height=height
     let stream
     const release=()=>{
       stream?.getTracks().forEach(track=>track.stop())
@@ -108,7 +115,7 @@ export function createRecording({avatar,background,showNotice,showSettings}){
       stream=canvas.captureStream(fps)
       const recorder=startEncoder(stream)
       const started=performance.now(),chunks=[]
-      const take=active={recorder,started,draw,aspect:w/h,last:started,next:started+1000/fps}
+      const take=active={recorder,started,draw,aspect:width/height,last:started,next:started}
       recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data)}
       recorder.onerror=()=>stop('录像中断，请检查已录制的部分')
       recorder.onstop=()=>{
@@ -117,7 +124,9 @@ export function createRecording({avatar,background,showNotice,showSettings}){
         active=null
         settings.disabled=false
         timer.hidden=true
-        button.disabled=!ready
+        // Wait for a fresh live frame after the preview dialog closes.
+        ready=false
+        button.disabled=true
         button.setAttribute('aria-pressed','false')
         button.setAttribute('aria-label','开始录像')
         button.title='开始录像（无声）'
@@ -137,7 +146,8 @@ export function createRecording({avatar,background,showNotice,showSettings}){
       }
       update()
       take.clock=setInterval(update,250)
-      draw()
+      // The next tracked frame uses the full recording resolution.
+      // Never seed the video with an enlarged preview frame.
     }catch{
       if(active)return stop('录像中断，请检查已录制的部分')
       release()

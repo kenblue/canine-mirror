@@ -37,9 +37,11 @@ try{
       img.src='data:image/jpeg;base64,'+data
       await img.decode()
       const input=document.createElement('canvas')
-      input.width=img.width
-      input.height=img.height
+      input.width=1080
+      input.height=1920
       const ctx=input.getContext('2d')
+      const scale=input.width/img.width
+      ctx.setTransform(scale,0,0,scale,0,(input.height-scale*img.height)/2)
       const test=window.recordTest={opens:0,frames:0,lost:0,color:'red',outputs:[]}
       // Simulate cancelling the native share sheet. Nothing leaves the test.
       navigator.canShare=({files})=>files.length===1&&files[0] instanceof File
@@ -52,12 +54,6 @@ try{
         if(test.camera?.active||!video||audio)throw Error('Unexpected camera or microphone request')
         const facingMode=video.facingMode?.exact??video.facingMode
         test.opens++
-        if(facingMode==='environment'){
-          input.width=1080
-          input.height=1920
-          const scale=input.width/img.width
-          ctx.setTransform(scale,0,0,scale,0,(input.height-scale*img.height)/2)
-        }
         const stream=test.camera=input.captureStream(15)
         const track=stream.getVideoTracks()[0],settings=track.getSettings.bind(track)
         track.getSettings=()=>({...settings(),facingMode,deviceId:facingMode})
@@ -104,10 +100,30 @@ try{
     return opens===(document.querySelector('main.rear')?2:1)&&camera.active&&document.querySelector('#viewfinder video').srcObject===camera&&
       outputs.every(s=>!s.active)&&!document.querySelector('#photo').disabled
   }),'Camera should stay live and all recording tracks should be released')
+  // Check both input layers separately. A 1080p file alone could just be
+  // an enlarged copy of the lower-resolution preview.
+  async function layers(mode,recording){
+    const actual=await page.evaluate(()=>{
+      const video=document.querySelector('#viewfinder video')
+      const size=id=>{
+        const canvas=document.getElementById(id)
+        return [canvas.width,canvas.height]
+      }
+      return {input:[video.videoWidth,video.videoHeight],avatar:size('avatar'),background:size('background')}
+    })
+    const full=[1080,1920],square=[1080,1080]
+    const preview=!recording&&mode==='portrait'
+    assert.deepEqual(actual,{
+      input:full,
+      avatar:preview?[720,1280]:mode==='square'?square:full,
+      background:preview?[540,960]:mode==='square'?(recording?square:[960,960]):full
+    },mode+(recording?' recording':' preview'))
+  }
   await start()
   console.log('Testing',await page.textContent('#version'))
-  assert.equal(await page.textContent('#version'),'V18.14')
+  assert.equal(await page.textContent('#version'),'V18.15')
   await page.waitForSelector('#record:enabled')
+  await layers('portrait',false)
   assert.ok(await page.isVisible('#photo'))
   assert.ok(await page.isHidden('#recordTime'))
   // Simulate encoder startup failure, including any fallback attempts.
@@ -119,6 +135,7 @@ try{
   await page.waitForSelector('#notice:visible')
   await page.evaluate(()=>MediaRecorder.prototype.start=window.recordTest.start)
   assert.equal(await page.getAttribute('#record','aria-pressed'),'false')
+  await page.waitForSelector('#record:enabled')
   await active()
   for(const mode of ['portrait','square','rear','studio']){
     const square=mode==='square',rear=mode==='rear'||mode==='studio'
@@ -134,6 +151,7 @@ try{
       await page.waitForSelector('main.rear #record:enabled')
       await page.tap('#settings')
     }
+    await layers(mode,false)
     if(screenshots){
       await page.waitForSelector('#notice',{state:'hidden'})
       await page.screenshot({path:'record-'+mode+'.png'})
@@ -172,6 +190,7 @@ try{
     await page.waitForSelector('#recordTime:visible')
     assert.ok(await page.isHidden('#notice'))
     await page.waitForFunction(()=>/[1-9]/.test(document.querySelector('#recordTime').textContent))
+    await layers(mode,true)
     if(screenshots)await page.screenshot({path:'record-live-'+mode+'.png'})
     if(mode==='portrait'){
       await page.evaluate(()=>window.recordTest.blank=true)
@@ -258,14 +277,14 @@ try{
     }
     assert.ok(result.avatarError<.45,'Missing avatar or incorrect mirroring')
     assert.ok(Math.abs(result.width/result.height-aspect)<.005)
-    assert.ok(Math.max(result.width,result.height)<=1280&&result.width*result.height<=1280*720)
-    if(rear)assert.deepEqual([result.width,result.height],[720,1280])
+    assert.deepEqual([result.width,result.height],square?[1080,1080]:[1080,1920])
     await page.click('#clipClose')
     await page.waitForSelector('#clipDialog',{state:'hidden'})
     await page.waitForFunction(()=>!document.querySelector('#clipPreview').hasAttribute('src'))
     if(mode==='studio')break
     await page.waitForSelector('#record:enabled')
     assert.equal(await page.getAttribute('#record','aria-pressed'),'false')
+    await layers(mode,false)
     await active()
     await page.evaluate(()=>{window.recordTest.color='red';window.recordTest.frames=0})
     await page.waitForFunction(()=>window.recordTest.frames>=3)

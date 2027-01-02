@@ -5,7 +5,7 @@ import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v
 import {belongsToOwner,loadOwnerMatcher} from './identity.mjs?v=15.1'
 import {createTrackingFilter} from './tracking.mjs?v=7'
 import {createSceneFill} from './background.mjs?v=4'
-import {createRecording} from './recording.mjs?v=1'
+import {createRecording,recordingSize} from './recording.mjs?v=2'
 import {FilesetResolver,HolisticLandmarker} from './node_modules/@mediapipe/tasks-vision/vision_bundle.mjs'
 
 const get=id=>document.getElementById(id)
@@ -48,6 +48,11 @@ const squareSelected=()=>square.getAttribute('aria-pressed')==='true'
 let trackArms=arms.getAttribute('aria-pressed')==='true',trackHands=true
 const photo=get('photo'),clipDialog=get('clipDialog')
 const recording=createRecording({avatar,background,showNotice,showSettings})
+let recordingFront=false
+function frontVideoSize(w,h){
+  const side=Math.min(w,h)
+  return activeFrame==='square'?recordingSize(side,side):recordingSize(w,h)
+}
 function captureReady(ready,recordable=ready){
   photo.disabled=!ready
   recording.frame(recordable)
@@ -56,7 +61,9 @@ get('record').onclick=()=>{
   if(recording.busy)return recording.stop()
   if(!live||photo.disabled||flip.disabled)return
   notice.hidden=true
-  recording.start({mirror:facing==='user',studio})
+  const mirror=facing==='user'
+  const size=mirror?frontVideoSize(video.videoWidth,video.videoHeight):recordingSize(background.width,background.height)
+  recording.start({mirror,studio,size})
 }
 
 function resize(){
@@ -87,20 +94,32 @@ function resize(){
     match?.reset()
     return
   }
-  if(activeFrame==='wide'&&w&&h){
-    // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
-    stage.style.setProperty('--source-ratio',String(w/h))
-    const scale=Math.min(1,1280/Math.max(w,h))
-    rig?.resize(Math.round(w*scale),Math.round(h*scale))
-  }else rig?.resize(activeFrame==='square'?Math.min(w,h,1280):0)
-  const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
-  overlay.width=background.width=Math.round(avatar.width*factor)
-  overlay.height=background.height=Math.round(avatar.height*factor)
-  fillScene=null
+  resizeFront(w,h)
   if(live){
     resetSubject()
     match?.reset()
   }else rig?.preview()
+}
+function resizeFront(w,h){
+  recordingFront=live&&facing==='user'&&recording.busy&&w>0&&h>0
+  if(activeFrame==='wide'&&w&&h){
+    // Fit the viewfinder itself. Bars stay outside the AR, mask and photo.
+    stage.style.setProperty('--source-ratio',String(w/h))
+  }
+  if(recordingFront){
+    // Render both real camera pixels and the 3D avatar at video resolution.
+    // The tracker still receives the same 640 px input and keeps its pose.
+    rig.resize(...frontVideoSize(w,h))
+  }else if(activeFrame==='wide'&&w&&h){
+    const scale=Math.min(1,1280/Math.max(w,h))
+    rig?.resize(Math.round(w*scale),Math.round(h*scale))
+  }else rig?.resize(activeFrame==='square'?Math.min(w,h,1280):0)
+  const factor=Math.min(1,960/Math.max(avatar.width,avatar.height))
+  overlay.width=Math.round(avatar.width*factor)
+  overlay.height=Math.round(avatar.height*factor)
+  background.width=recordingFront?avatar.width:overlay.width
+  background.height=recordingFront?avatar.height:overlay.height
+  fillScene=null
 }
 function updateFraming(){
   // Lens selection and viewfinder fit are independent. Both front lenses
@@ -912,6 +931,9 @@ async function tick(){
       }
     }
     if(!tracker)return
+    // Change the front buffers only at a frame boundary. This avoids a
+    // transparent flash and keeps in-flight owner checks and masks aligned.
+    if(facing==='user'&&recordingFront!==recording.busy)resizeFront(video.videoWidth,video.videoHeight)
     const now=performance.now()
     input.drawImage(video,0,0,frame.width,frame.height)
     const full=activeFrame==='wide'
