@@ -1,4 +1,4 @@
-import {createRig,downloadModel} from './rig.mjs?v=21'
+import {createRig,downloadModel} from './rig.mjs?v=22'
 import {widenCamera} from './wide.mjs?v=1'
 import {frontInputs,frontKind,matchesFormat,requestUltraFormat,requestFrontPortrait,requestRearPortrait} from './portrait.mjs?v=5'
 import {rearInputs,openRear,rearZoomState,atZoom,setRearZoom} from './rear.mjs?v=2'
@@ -675,7 +675,7 @@ get('mode').onclick=()=>{
   get('mode').textContent=studio?'切换到实景':'切换到影棚'
 }
 function updateMask(person){
-  const pixels=person.getAsFloat32Array()
+  const pixels=person.pixels
   if(!maskData||mask.width!==person.width||mask.height!==person.height){
     mask.width=person.width
     mask.height=person.height
@@ -717,8 +717,7 @@ function eraseHands(result,[x,y,w,h]){
   }
 }
 
-function drawBackground(box,result,clip){
-  const person=result.poseSegmentationMasks?.[0]
+function drawBackground(box,result,clip,person,contacts){
   if(studio)return
   ctx.clearRect(0,0,background.width,background.height)
   // Framed photos can use the original camera detail while tracking at 640 px.
@@ -737,6 +736,31 @@ function drawBackground(box,result,clip){
   ctx.restore()
   fillScene??=createSceneFill(background.width,background.height)
   fillScene(ctx)
+  // Replace the contact shadow removed by the person mask. It belongs in
+  // the real background so the studio, keypoints and transparent rig stay clean.
+  if(!contacts?.length)return
+  ctx.save()
+  const {width,height}=background
+  if(clip){
+    ctx.beginPath()
+    ctx.rect(clip.left*width,0,(clip.right-clip.left)*width,height)
+    ctx.clip()
+  }
+  for(const paw of contacts){
+    const span=paw.width*width
+    ctx.save()
+    ctx.translate(paw.x*width,paw.y*height-span*.024)
+    ctx.scale(span*.78,span*.12)
+    const shade=ctx.createRadialGradient(0,0,0,0,0,1)
+    shade.addColorStop(0,'rgba(22,14,22,.36)')
+    shade.addColorStop(.6,'rgba(22,14,22,.14)')
+    shade.addColorStop(1,'rgba(22,14,22,0)')
+    ctx.globalAlpha=paw.opacity
+    ctx.fillStyle=shade
+    ctx.fillRect(-1,-1,2,2)
+    ctx.restore()
+  }
+  ctx.restore()
 }
 const faceLines=[...HolisticLandmarker.FACE_LANDMARKS_CONTOURS,
   ...HolisticLandmarker.FACE_LANDMARKS_LEFT_IRIS,...HolisticLandmarker.FACE_LANDMARKS_RIGHT_IRIS]
@@ -809,10 +833,12 @@ function drawPoints([x,y,w,h],result,pose,hands,rendered){
 function renderFrame(result,ratio,crop,box,now,clip){
   const face=result.faceLandmarks[0]
   const {pose,hands}=filter(result,ratio,now,trackArms,trackHands)
-  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip,cameraProfile)
+  const source=result.poseSegmentationMasks?.[0]
+  const person=source&&{width:source.width,height:source.height,pixels:source.getAsFloat32Array()}
+  const rendered=rig.update(result,pose,hands,ratio,crop,now,result.poseWorldLandmarks?.[0],lockFront.getAttribute('aria-pressed')==='true',trackArms,clip,cameraProfile,person)
   if(!overlay.hidden)drawPoints(box,result,pose,hands,rendered)
   get('photo').disabled=!rendered
-  drawBackground(box,result,clip)
+  drawBackground(box,result,clip,person,rendered&&rig.contacts)
   const body=pose?.[11]?.visibility>=.4&&pose?.[12]?.visibility>=.4
   const fullBody=[23,24,25,26,27,28].every(i=>pose?.[i]?.visibility>.4&&pose[i].y<=1&&pose[i].y>=0)
   const label=(ownerOnly?'本人 · ':'')+(face?.length?(body?(fullBody?'全身':'脸和双肩'):'请露出双肩'):'请对准面部')+

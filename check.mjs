@@ -109,9 +109,9 @@ try{
        if(text&&text!==window.statusLog.at(-1))window.statusLog.push(text)
      }).observe(document,{childList:true,subtree:true})
    })
-   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.12':'https://127.0.0.1:8444/')
+   await page.goto(published?'https://kenblue.github.io/canine-mirror/?v=18.13':'https://127.0.0.1:8444/')
    await page.waitForSelector('#start:enabled')
-   assert.equal(await page.innerText('#version'),'V18.12')
+   assert.equal(await page.innerText('#version'),'V18.13')
    assert.ok(await page.isVisible('#version'))
    return page
  }
@@ -304,7 +304,7 @@ try{
  await page.screenshot({path:new URL('close.png',import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/,'')})
  await page.setViewportSize({width:540,height:720})
  await page.evaluate(async()=>{
-   const {createRig}=await import('./rig.mjs?v=21')
+   const {createRig}=await import('./rig.mjs?v=22')
    const {Euler,Vector3,Quaternion}=await import('./node_modules/three/build/three.module.js')
    const canvas=document.createElement('canvas')
    canvas.id='avatar'

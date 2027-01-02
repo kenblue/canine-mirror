@@ -158,6 +158,51 @@ function faceRotation(face,points,point,across,center,inverseFocal){
   }
   return rotation
 }
+
+// Read the paw surface after the model's default blend shapes. The toes
+// are rigid children of the foot, so these points share its local frame.
+function pawSurface(positions,geometry,bones,foot,origin){
+  const {skinIndex,skinWeight}=geometry.attributes
+  const belongs=bones.map(b=>{
+    for(let p=b;p;p=p.parent)if(p===foot)return true
+    return false
+  })
+  const samples=[]
+  for(let i=0;i<skinIndex.count;i++){
+    let weight=0
+    for(let j=4*i;j<4*i+4;j++)if(belongs[skinIndex.array[j]])weight+=skinWeight.array[j]
+    if(weight<.98)continue
+    const v=V().fromArray(positions,3*i).sub(origin)
+    samples.push(v.x,v.y,v.z)
+  }
+  return new Float32Array(samples)
+}
+
+// Scan the undilated person mask below the shoe. A narrow band, bounded by
+// the ankle and nearby foot landmarks, excludes most nearby legs and props.
+function shoeEdge(mask,ankle,ends,ratio,size){
+  if(!mask)return null
+  const {width:w,height:h,pixels}=mask
+  const xs=[ankle.x,...ends.map(p=>p.x)]
+  const target=Math.max(...ends.map(p=>p.y))
+  const margin=Math.min(.072,.1*size)/ratio
+  const left=Math.max(0,Math.floor((Math.min(...xs)-margin)*w))
+  const right=Math.min(w-1,Math.ceil((Math.max(...xs)+margin)*w))
+  const start=Math.max(0,Math.floor((Math.min(ankle.y,target)-.025*size)*h))
+  const end=Math.min(h-1,Math.ceil((target+.14*size)*h))
+  const minRun=Math.max(2,Math.floor(margin*w*.38))
+  let last=-1,rows=0
+  for(let y=start;y<=end;y++){
+    let run=0
+    for(let x=left;x<=right&&run<minRun;x++)run=pixels[y*w+x]>.48?run+1:0
+    if(run>=minRun){
+      last=y
+      rows++
+    }else if(last>=0&&y-last>2)break
+  }
+  if(rows<3||last>=end-1||last/h<target-.025*size)return null
+  return (last+1)/h
+}
 // Keep V15 framing at the shoulders and fade into full perspective by
 // the elbows. Use the FBX bind positions so the blend follows the skin.
 function bindArmProjection(geometry,bones,rest){
@@ -325,7 +370,7 @@ async function loadModel(data,scene,progress,armView){
   const float=()=>{offset+=4;return view.getFloat32(offset-4,true)}
   const short=()=>{offset+=2;return view.getUint16(offset-2,true)}
   const string=()=>{const n=view.getUint8(offset++);offset+=n;return decoder.decode(new Uint8Array(data,offset-n,n))}
-  const bones=[],rest={},byName={}
+  const bones=[],rest={},byName={},soles={}
   const root=new T.Group()
   scene.add(root)
   const n=int()
@@ -417,6 +462,10 @@ async function loadModel(data,scene,progress,armView){
       }
     }
     const restingPose=positions.slice()
+    if(name==='Body')for(const side of ['L','R']){
+      const foot='foot.'+side
+      soles[side]=pawSurface(restingPose,geo,bones,byName[foot],rest[foot])
+    }
     const active=new Set(animated.map(key=>shapes[key]))
     const updateNormals=()=>{
       geo.computeVertexNormals()
@@ -467,7 +516,7 @@ async function loadModel(data,scene,progress,armView){
     loaded++
     progress('加载贴图',Math.round(loaded/pending.length*100))
   }))
-  return {root,rest,bones:byName,shapes,morphs,shapeLayers,elbows}
+  return {root,rest,bones:byName,shapes,morphs,shapeLayers,elbows,soles}
 }
 export async function createRig(canvas,progress=()=>{}){
   const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,preserveDrawingBuffer:true})
@@ -486,7 +535,7 @@ export async function createRig(canvas,progress=()=>{}){
   const data=await new Response(compressed.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   // x/y are the tracked left/right arms. z is shared by the remaining mesh.
   const armView=new T.Vector3()
-  const {root,rest,bones,shapes,morphs,shapeLayers,elbows}=await loadModel(data,scene,progress,armView)
+  const {root,rest,bones,shapes,morphs,shapeLayers,elbows,soles}=await loadModel(data,scene,progress,armView)
   function render(clip,view=camera){
     for(const elbow of elbows)elbow.update()
     if(clip){
@@ -920,6 +969,86 @@ export async function createRig(canvas,progress=()=>{}){
     }
     bones[foot].quaternion.slerp(Q(),first?1:.27)
   }
+  // Compare the projected bottom of the skinned paw with the supporting
+  // foot. All heights are in viewfinder units, with positive Y pointing up.
+  const contacts=[]
+  function pawBottom(side){
+    const foot=bones['foot.'+side],points=soles[side]
+    foot.updateWorldMatrix(true,false)
+    const m=foot.matrixWorld.elements
+    let bottom=Infinity,depth=1,left=Infinity,right=-Infinity
+    for(let i=0;i<points.length;i+=3){
+      const x=points[i],y=points[i+1],z=points[i+2]
+      const py=m[1]*x+m[5]*y+m[9]*z+m[13]
+      const pz=m[2]*x+m[6]*y+m[10]*z+m[14]
+      const d=Math.max(.32,1+armView.z*((camera.position.z-pz)/focal-1))
+      const px=(m[0]*x+m[4]*y+m[8]*z+m[12])/d
+      left=Math.min(left,px)
+      right=Math.max(right,px)
+      if(py/d<bottom){bottom=py/d;depth=d}
+    }
+    return {bottom,depth,left,right}
+  }
+  function groundFeet(pose,screen,ratio,crop,mask,enabled,now,dt){
+    const eye=middle(bones.LeftEye.getWorldPosition(V()),bones.RightEye.getWorldPosition(V()))
+    const depth=Math.max(.32,1+armView.z*((camera.position.z-eye.z)/focal-1))
+    const pivot=eye.clone().setZ(0).divideScalar(depth)
+    const supports=[]
+    if(enabled)for(const [side,i] of [['L',28],['R',27]]){
+      const ankle=screen(i),knee=screen(i-2)
+      if(!ankle||!knee||ankle.y>=knee.y-.075*scale||Math.abs(ankle.x)>aspect/2)continue
+      const ends=[]
+      for(const j of [i+2,i+4]){
+        const p=screen(j)
+        if(!p||p.y<-.499||Math.abs(p.x)>aspect/2||p.y>ankle.y+.06*scale||
+          Math.hypot(p.x-ankle.x,p.y-ankle.y)>.43*scale)continue
+        ends.push(pose[j])
+      }
+      if(!ends.length)continue
+      const edge=shoeEdge(mask,pose[i],ends,ratio,scale/crop)
+      const target=(.5-Math.max(edge??0,...ends.map(p=>p.y)))*crop
+      if(target<-.5||pivot.y-target<.72*scale)continue
+      const {bottom,depth,left,right}=pawBottom(side)
+      // Solve for one uniform factor around the projected eye centre.
+      // The denominator accounts for the change in depth under perspective.
+      const span=pivot.y-bottom*depth+target*(depth-1)
+      if(span>.35*scale&&Math.abs(bottom-target)<.34*scale){
+        supports.push({target,factor:(pivot.y-target)/span,bottom,depth,left,right,edge})
+      }
+    }
+    // Use the lower foot for a step. When both feet are down, share the
+    // correction so swapping the apparent support side cannot cause a pop.
+    supports.sort((a,b)=>a.target-b.target)
+    const [low,high]=supports
+    let goal=1
+    if(low){
+      const share=high ? .5*(1-T.MathUtils.smoothstep((high.target-low.target)/scale,.04,.16)) : 0
+      goal=clamp(T.MathUtils.lerp(low.factor,high?.factor??low.factor,share),1,1.2)
+      torso.lastFoot=now
+    }else if(now-torso.lastFoot<130)goal=torso.ground
+    const previous=torso.ground??goal
+    const rate=1-Math.exp(-dt/(low?95:190))
+    const k=torso.ground=T.MathUtils.lerp(previous,goal,rate)
+    contacts.length=0
+    for(const s of supports){
+      if(s.edge==null)continue
+      const stretch=k*s.depth/Math.max(.32,1+k*(s.depth-1))
+      const y=pivot.y+(s.bottom-pivot.y)*stretch
+      const raised=Math.max(s.target-low.target,Math.abs(s.target-y))
+      const opacity=1-T.MathUtils.smoothstep(raised/scale,.024,.09)
+      if(opacity>0)contacts.push({
+        x:.5+(pivot.x+((s.left+s.right)/2-pivot.x)*stretch)/aspect,
+        y:.5-y,width:(s.right-s.left)*stretch/aspect,opacity
+      })
+    }
+    if(!(k>1.0001))return
+    scale*=k
+    root.scale.setScalar(scale)
+    root.position.x=pivot.x+k*(root.position.x-pivot.x)
+    root.position.y=pivot.y+k*(root.position.y-pivot.y)
+    camera.position.z=focal+root.position.z+k*(camera.position.z-focal-root.position.z)
+    camera.updateMatrixWorld()
+  }
   function preview(){
     first=true
     for(const b of Object.values(bones)){
@@ -947,7 +1076,7 @@ export async function createRig(canvas,progress=()=>{}){
     root.userData.setExpression({mouthSmileLeft:.55,mouthSmileRight:.55,jawOpen:.18},true)
     render(null,previewCamera)
   }
-  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null,profile={}){
+  function update(face,pose,hands,ratio,crop,now=performance.now(),poseWorld,lockFront=false,trackArms=true,clip=null,profile={},mask=null){
     const landmarks=face?.faceLandmarks?.[0]
     const hasFace=[33,263,234,454].every(i=>finite(landmarks?.[i]))
     const visible=i=>finite(pose?.[i])&&(pose[i].visibility??1)>.4
@@ -1163,6 +1292,7 @@ export async function createRig(canvas,progress=()=>{}){
     const bodyRotation=bones.Hips.getWorldQuaternion(Q())
     trackLeg('L',24,screen,world,bodyRotation,tilt)
     trackLeg('R',23,screen,world,bodyRotation,tilt)
+    groundFeet(pose,screen,ratio,crop,mask,fullBody&&valid&&lean.angleTo(Q())<.9,now,frameTime)
     // The tail follows the pelvis with a gentle curve to the side.
     bones['Tail.001'].quaternion.slerp(Q().setFromAxisAngle(V(0,1,0),-.58),first?1:.25)
     const expression={}
@@ -1249,6 +1379,6 @@ export async function createRig(canvas,progress=()=>{}){
       return projectPoint(position,prefix==='upper_arm.'?0:armView.getComponent(sides.indexOf(side)))
     })
   }
-  return {preview,update,resize,drawPhoto,clear(){first=true;renderer.clear()},bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}
+  return {preview,update,resize,drawPhoto,clear(){first=true;contacts.length=0;renderer.clear()},contacts,bones,shapes,morphs,setBlendShape,projectedArm,projectPoint}
 }
 
